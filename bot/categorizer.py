@@ -11,10 +11,22 @@ import re
 
 from .db import DB
 
+# Kata penanda PEMASUKAN, termasuk bentuk berimbuhan: dapat/mendapat/mendapatkan/didapat/dapetin, terima/menerima/
+# diterima/nerima, dikasih/dikirimi/ditransfer, gajian, cair/pencairan, laku/terjual, ...
 INCOME_HINTS = re.compile(
-    r"\b(gaji|salary|payroll|terima|diterima|dapat|dapet|masuk|pemasukan|income|bonus|thr|komisi|cashback|"
-    r"jualan|penjualan|omzet|dibayar|bayaran|honor|honorarium|dividen|refund|pengembalian|transfer masuk|"
-    r"kredit masuk|uang masuk)\b",
+    r"\b(gaji|gajian|salary|payroll|upah|(?:men|di|ter)?dapat(?:kan|in)?|(?:di)?dapet(?:in)?|(?:me|di)?nerima|"
+    r"terima|menerima|diterima|penerimaan|masuk|pemasukan|pendapatan|penghasilan|income|bonus|thr|komisi|"
+    r"cashback|jualan|penjualan|menjual|terjual|laku|omzet|dibayar|bayaran|honor|honorarium|fee\s+jasa|dividen|"
+    r"refund|pengembalian|dikembalikan|dikasih|dikirim(?:i|in)?|ditransfer(?:in)?|transferan|kiriman|"
+    r"transfer\s+masuk|kredit\s+masuk|uang\s+masuk|cair|pencairan|dicairkan|untung|keuntungan|profit|"
+    r"hadiah\s+dari|angpao|angpau|warisan|hibah|reimburse|reimbursement|klaim\s+cair)\b",
+    re.I,
+)
+# Kata kerja PENGELUARAN yang jelas: bila muncul lebih dulu, transaksinya pengeluaran
+# ("beli sepatu dapat diskon 50rb" = pengeluaran, "dapat uang dari jual motor" = pemasukan)
+EXPENSE_HINTS = re.compile(
+    r"\b(beli|membeli|dibeli|belanja|berbelanja|bayar|membayar|jajan|traktir|nraktir|sewa|cicil|nyicil|"
+    r"isi\s+bensin|top\s*up|topup|kirim\s+ke|transfer\s+ke|tf\s+ke|donasi|sedekah|kasih\s+ke|ngasih)\b",
     re.I,
 )
 
@@ -29,7 +41,11 @@ def guess_type(text: str) -> str:
         return "income"
     if t.startswith("-"):
         return "expense"
-    return "income" if INCOME_HINTS.search(t) else "expense"
+    inc = INCOME_HINTS.search(t)
+    if not inc:
+        return "expense"
+    exp = EXPENSE_HINTS.search(t)
+    return "expense" if exp and exp.start() < inc.start() else "income"
 
 
 def categorize(db: DB, user_id: int, text: str, type_: str = "expense", extra: str = ""):

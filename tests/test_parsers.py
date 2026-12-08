@@ -251,3 +251,20 @@ def test_merchant_carrisatsbn_makan(tmp_path):
     db.conn.commit()
     db2 = DB(tmp_path / "f.db")
     assert categorize(db2, 1, "QRIS CARRISATSBN", "expense")[0]["name"] == "Makan & Minum"
+
+
+def test_income_with_affixes(tmp_path):
+    """'mendapatkan uang 500k' = pemasukan (dulu terbaca pengeluaran)."""
+    from bot.db import DB
+    from bot.text_parser import parse_message
+    db = DB(tmp_path / "f.db")
+    db.ensure_user(1, "A", 1)
+    for text, typ in [("mendapatkan uang 500k", "income"), ("dapat uang 500k", "income"),
+                      ("menerima pembayaran 2jt", "income"), ("dikasih ibu 500rb", "income"),
+                      ("ditransfer klien 3jt", "income"), ("gajian 7jt", "income"), ("motor terjual 8jt", "income"),
+                      ("beli sepatu dapat diskon 50rb", "expense"), ("kirim ke ibu 500rb", "expense"),
+                      ("bayar hutang dari gaji 500rb", "expense"), ("makan siang 25rb", "expense")]:
+        p = parse_message(db, 1, text)[0]
+        assert p.type == typ, text
+    p = parse_message(db, 1, "mendapatkan uang 500k")[0]
+    assert p.amount == 500000

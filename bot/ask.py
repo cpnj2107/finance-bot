@@ -141,7 +141,8 @@ INTENTS = [
     ("net", r"\bhemat\b|nabung|tabungan|sisa\s+uang|selisih|surplus|defisit|cash\s*flow|arus\s+kas|untung|rugi"),
     ("list", r"\b(?:daftar|list|tampilkan|tampilin|tunjukkan|lihat|apa\s+saja|apa\s+aja)\b"),
 ]
-INCOME_RX = re.compile(r"\b(pemasukan|pendapatan|penghasilan|income|uang\s+masuk|masuk|terima|diterima|gaji|bonus)\b", re.I)
+INCOME_RX = re.compile(r"\b(pemasukan|pendapatan|penghasilan|income|uang\s+masuk|masuk|terima|diterima|menerima|"
+                       r"(?:men|di)?dapat(?:kan)?|dapet|gaji|gajian|bonus)\b", re.I)
 EXPENSE_RX = re.compile(r"\b(pengeluaran|keluar|habis|belanja|spend|jajan|bayar|beli|biaya)\b", re.I)
 STOP = set("""berapa brp berapakah apa apakah kapan siapa mana manakah gimana bagaimana total jumlah rata rata-rata rata2 per
 hari sehari saya aku gue gw kita kami yang yg buat untuk utk di ke dari pada dengan dgn pakai pake via lewat sih ya dong deh
