@@ -1,0 +1,561 @@
+"""Ekstraksi data terstruktur dari teks OCR struk / invoice / bukti transfer.
+
+Sepenuhnya berbasis aturan (regex + kamus + skor), tanpa LLM.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+from .utils import BULAN, parse_number, today
+
+# ------------------------------------------------------------------ kamus
+BANKS = {
+    "BCA": r"\bbca\b|m-?bca|klikbca|mybca|bank central asia",
+    "Mandiri": r"\bmandiri\b|livin",
+    "BRI": r"\bbri\b|brimo|bank rakyat",
+    "BNI": r"\bbni\b|wondr|bank negara",
+    "BSI": r"\bbsi\b|bank syariah indonesia|byond",
+    "CIMB Niaga": r"cimb|octo",
+    "Permata": r"permata",
+    "Danamon": r"danamon|d-bank",
+    "BTN": r"\bbtn\b",
+    "Jago": r"\bjago\b",
+    "SeaBank": r"sea ?bank",
+    "blu": r"\bblu\b|blu by bca",
+    "Jenius": r"jenius|\bbtpn\b",
+    "BPD DIY": r"bpd ?diy|bank bpd",
+    "DANA": r"\bdana\b",
+    "OVO": r"\bovo\b",
+    "GoPay": r"go-?pay|gojek",
+    "ShopeePay": r"shopee ?pay",
+    "LinkAja": r"link ?aja",
+    "Flip": r"\bflip\b",
+}
+
+KNOWN_MERCHANTS = [
+    "Indomaret", "Alfamart", "Alfamidi", "Lawson", "FamilyMart", "Circle K", "Superindo", "Hypermart",
+    "Transmart", "Lotte Mart", "Hero", "Giant", "Ranch Market", "Farmers Market", "Yogya", "Griya", "Mirota",
+    "Pamella", "Gramedia", "Guardian", "Watsons", "Century", "Kimia Farma", "K24", "Ace Hardware", "Informa",
+    "IKEA", "Mr DIY", "Miniso", "Uniqlo", "Matahari", "Ramayana", "Starbucks", "Janji Jiwa", "Kopi Kenangan",
+    "Fore Coffee", "Point Coffee", "Chatime", "Mixue", "McDonald's", "KFC", "Burger King", "Pizza Hut",
+    "Domino's", "HokBen", "Solaria", "Richeese", "A&W", "Wendy's", "J.CO", "Breadtalk", "Roti O", "Holland Bakery",
+    "Pertamina", "Shell", "BP AKR", "Vivo", "PLN", "Telkomsel", "IndiHome", "Tokopedia", "Shopee", "Lazada",
+    "Blibli", "Traveloka", "Tiket.com", "Grab", "Gojek", "XXI", "CGV", "Cinepolis", "Mie Gacoan", "Bakmi GM",
+    "Sate Khas Senayan", "Warunk Upnormal", "Es Teh Indonesia", "Haus!", "Tomoro Coffee",
+]
+
+TOTAL_KEYS = [
+    # (pola, bobot) – semakin besar semakin diprioritaskan
+    (r"grand\s*total", 100),
+    (r"total\s*(?:yang\s*)?(?:harus\s*)?(?:di)?bayar(?:kan)?", 98),
+    (r"total\s*pembayaran", 97),
+    (r"total\s*tagihan", 96),
+    (r"(?:amount|balance)\s*due", 96),
+    (r"jumlah\s*(?:yang\s*)?(?:di)?transfer", 95),
+    (r"nominal\s*(?:transfer|transaksi|pembayaran)?", 94),
+    (r"total\s*transaksi", 93),
+    (r"total\s*belanja(?:an)?", 92),
+    (r"total\s*(?:harga|amount|price)", 90),
+    (r"jumlah\s*(?:pembayaran|bayar|tagihan)", 90),
+    (r"total\s*(?:rp|idr)?", 85),
+    (r"\bjumlah\b", 70),
+    (r"\bamount\b", 70),
+    (r"\bbayar\b", 60),
+    (r"\btagihan\b", 60),
+    (r"\bsub\s*-?\s*total\b", 40),
+]
+# baris yang TIDAK boleh dianggap total
+EXCLUDE_KEYS = re.compile(
+    r"tunai|cash|kembali|kembalian|change|diskon|discount|hemat|potongan|ppn|pajak|tax|service|"
+    r"point|poin|saldo|balance(?!\s*due)|dpp|voucher|tip|biaya\s*admin|admin\s*fee|fee|total\s*item|"
+    r"total\s*qty|jml\s*item|qty|kuantitas|no\.?\s*rek|rekening|npwp|telp|phone|hp\b|kartu|card|debit\s*bca|"
+    r"limit|sisa|kurs",
+    re.I,
+)
+MONEY_RE = re.compile(
+    r"(?:(?:rp|idr)\s*\.?\s*)?(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,9}(?:[.,]\d{2})?)(?![\d.,]*\d{4,})",
+    re.I,
+)
+
+TRANSFER_HINTS = re.compile(
+    r"transfer\s*berhasil|bukti\s*transfer|transaksi\s*berhasil|berhasil\s*(?:di)?kirim|m-?transfer|"
+    r"rekening\s*tujuan|bank\s*tujuan|nama\s*penerima|penerima|beneficiary|bi-?fast|realtime online|"
+    r"rtol|skn|rtgs|kirim\s*uang|transfer\s*ke|to\s*account|pembayaran\s*berhasil|payment\s*success|qris",
+    re.I,
+)
+INCOMING_HINTS = re.compile(
+    r"dana\s*masuk|uang\s*masuk|kamu\s*(?:telah\s*)?menerima|anda\s*(?:telah\s*)?menerima|diterima\s*dari|"
+    r"terima\s*(?:uang|dana)|incoming|received\s*from|kredit\s*masuk|transfer\s*masuk|top\s*up\s*berhasil",
+    re.I,
+)
+INVOICE_HINTS = re.compile(r"invoice|faktur|tagihan|bill\s*to|jatuh\s*tempo|due\s*date|kwitansi|kuitansi", re.I)
+
+SKIP_MERCHANT_LINE = re.compile(
+    r"^\W*$|jl\.?|jalan|telp|tel\.|phone|npwp|kasir|cashier|no\.?\s*\d|struk|receipt|www\.|http|@|"
+    r"tanggal|date|jam|time|\d{2}[/:-]\d{2}|kota|kab\.?|kec\.?|rt\s*\d|blok|ruko|selamat|welcome|"
+    r"transfer|berhasil|bukti|invoice|faktur|kwitansi|terima kasih",
+    re.I,
+)
+
+
+@dataclass
+class ReceiptData:
+    doc_type: str = "receipt"           # receipt | invoice | transfer
+    direction: str = "expense"          # expense | income
+    amount: float | None = None
+    amount_line: str = ""
+    date: date | None = None
+    merchant: str = ""
+    bank: str = ""
+    recipient: str = ""
+    sender: str = ""
+    ref_no: str = ""
+    fee: float = 0.0
+    memo: str = ""
+    pay_method: str = ""                # cash | noncash | "" (struk belanja)
+    items: list[tuple[str, float]] = field(default_factory=list)
+    confidence: float = 0.0
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def title(self) -> str:
+        if self.doc_type == "transfer":
+            who = self.recipient if self.direction == "expense" else self.sender
+            arah = "ke" if self.direction == "expense" else "dari"
+            base = f"Transfer {arah} {who}".strip() if who else "Transfer"
+            return f"{base} ({self.bank})" if self.bank else base
+        return self.merchant or ("Invoice" if self.doc_type == "invoice" else "Belanja")
+
+
+# ------------------------------------------------------------------ helpers
+def _fix_ocr_digits(s: str) -> str:
+    """Perbaiki salah baca umum OCR di dalam konteks angka (O->0, l->1, S->5, B->8)."""
+    def fix(m):
+        return m.group(0).translate(str.maketrans({"O": "0", "o": "0", "D": "0", "l": "1", "I": "1", "|": "1",
+                                                   "S": "5", "B": "8", "Z": "2"}))
+    return re.sub(r"(?<=[\d.,])[OoDlI|SBZ](?=[\d.,])|(?<=rp)[OoDlI|SBZ]|(?<=Rp )[OoDlI|SBZ]", fix, s)
+
+
+def _money_values(line: str) -> list[float]:
+    vals = []
+    line = _fix_ocr_digits(line)
+    for m in MONEY_RE.finditer(line):
+        raw = m.group(1)
+        v = parse_number(raw)
+        if v is None:
+            continue
+        # angka 4-9 digit tanpa pemisah & tanpa Rp kemungkinan nomor (rekening, telp, kode)
+        if re.fullmatch(r"\d{4,}", raw) and not re.search(r"rp|idr", m.group(0), re.I):
+            if len(raw) > 7 or raw.startswith("0") or (2000 <= v <= 2100):
+                continue
+        if 100 <= v <= 5_000_000_000:
+            vals.append(v)
+    return vals
+
+
+def _clean_lines(text: str) -> list[str]:
+    lines = []
+    for ln in text.splitlines():
+        ln = re.sub(r"[ \t]+", " ", ln).strip()
+        ln = re.sub(r"^[|!¦‘’“”\"'_~]+|[|!¦‘’“”\"'_~]+$", "", ln).strip()
+        ln = re.sub(r"(?<=[A-Za-z])[“”\"’']+(?=\s*:)", "", ln)          # 'JUAL”:' -> 'JUAL:'
+        ln = re.sub(r"(\d)([.,]) (\d{3})\b", r"\1\2\3", ln)  # '19. 900' -> '19.900'
+        if ln:
+            lines.append(ln)
+    return lines
+
+
+# ------------------------------------------------------------------ extractors
+def find_total(lines: list[str]) -> tuple[float | None, str, float]:
+    """Return (nilai, baris, skor_keyakinan)."""
+    candidates: list[tuple[float, float, str]] = []  # (skor, nilai, baris)
+    n = len(lines)
+    for i, ln in enumerate(lines):
+        low = ln.lower()
+        for pat, weight in TOTAL_KEYS:
+            m = re.search(pat, low)
+            if not m:
+                continue
+            # baris pengecualian (tunai, kembalian, ppn…) — kecuali pola kuat seperti grand total
+            before = low[: m.start()]
+            if EXCLUDE_KEYS.search(before + low[m.start(): m.end()]) and weight < 95:
+                break
+            if EXCLUDE_KEYS.search(low) and weight < 90 and not re.search(r"total", low):
+                break
+            vals = _money_values(ln[m.end():]) or _money_values(ln)
+            if not vals and i + 1 < n and not EXCLUDE_KEYS.search(lines[i + 1]):
+                vals = _money_values(lines[i + 1])
+            if vals:
+                # posisi lebih bawah sedikit lebih dipercaya untuk struk
+                pos_bonus = (i / max(1, n)) * 5
+                candidates.append((weight + pos_bonus, vals[-1], ln))
+            break
+    if candidates:
+        candidates.sort(key=lambda c: c[0], reverse=True)
+        top = candidates[0]
+        conf = 0.9 if top[0] >= 85 else 0.7 if top[0] >= 60 else 0.5
+        return top[1], top[2], conf
+
+    # fallback: angka berformat rupiah terbesar, tapi abaikan baris tunai/kembalian/saldo
+    best = None
+    for ln in lines:
+        if EXCLUDE_KEYS.search(ln):
+            continue
+        for v in _money_values(ln):
+            has_rp = bool(re.search(r"rp|idr", ln, re.I))
+            score = v * (1.5 if has_rp else 1)
+            if best is None or score > best[0]:
+                best = (score, v, ln)
+    if best:
+        headline = re.fullmatch(r"\s*(?:rp|idr)\s*\.?\s*[\d.,]+\s*", best[2], re.I)
+        return best[1], best[2], (0.8 if headline else 0.4)
+    return None, "", 0.0
+
+
+DATE_PATTERNS = [
+    # 08/12/2026, 8-12-26, 08.12.2026
+    (re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b"), "dmy"),
+    # 2026-12-08
+    (re.compile(r"\b(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})\b"), "ymd"),
+    # 08 Des 2026 / 8 Desember 2026 / 08-Dec-2026
+    (re.compile(r"\b(\d{1,2})[\s-]+([a-zA-Z]{3,9})\.?[\s-]+(\d{2,4})\b"), "dMy"),
+    # Dec 08, 2026
+    (re.compile(r"\b([a-zA-Z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b"), "Mdy"),
+]
+
+
+def find_date(text: str) -> date | None:
+    t = today()
+    found: list[date] = []
+    for rx, kind in DATE_PATTERNS:
+        for m in rx.finditer(text):
+            try:
+                a, b, c = m.groups()
+                if kind == "dmy":
+                    d, mo, y = int(a), int(b), int(c)
+                    if mo > 12 and d <= 12:  # format AS mm/dd/yyyy
+                        d, mo = mo, d
+                elif kind == "ymd":
+                    y, mo, d = int(a), int(b), int(c)
+                elif kind == "dMy":
+                    mo = BULAN.get(b.lower()[:9]) or BULAN.get(b.lower()[:3])
+                    if not mo:
+                        continue
+                    d, y = int(a), int(c)
+                else:
+                    mo = BULAN.get(a.lower()) or BULAN.get(a.lower()[:3])
+                    if not mo:
+                        continue
+                    d, y = int(b), int(c)
+                if y < 100:
+                    y += 2000
+                dt = date(y, mo, d)
+            except (ValueError, TypeError):
+                continue
+            # tanggal wajar: tidak lebih dari 2 hari ke depan & tidak lebih dari 3 tahun lalu
+            if t - timedelta(days=3 * 365) <= dt <= t + timedelta(days=2):
+                found.append(dt)
+    return found[0] if found else None
+
+
+EWALLETS = {"DANA", "OVO", "GoPay", "ShopeePay", "LinkAja"}
+
+# Nama aplikasi/brand yang biasanya muncul di header bukti -> bank SUMBER yang paling pasti
+APP_HINTS = [
+    ("BCA", r"m-?bca|mybca|klikbca|bca mobile"),
+    ("Mandiri", r"livin|mandiri online"),
+    ("BRI", r"brimo"),
+    ("BNI", r"wondr|bni mobile"),
+    ("BSI", r"bsi mobile|byond"),
+    ("CIMB Niaga", r"octo ?mobile|octo clicks"),
+    ("Jago", r"\bjago\b"),
+    ("SeaBank", r"sea ?bank"),
+    ("blu", r"blu by bca|\bblu\b"),
+    ("Jenius", r"jenius"),
+    ("OVO", r"\bovo\b"),
+    ("GoPay", r"go-?pay"),
+    ("ShopeePay", r"shopee ?pay"),
+    ("LinkAja", r"link ?aja"),
+]
+# baris yang menyebut bank TUJUAN / penerima (bukan dompet kita)
+DEST_LINE = re.compile(r"tujuan|penerima|ke rekening|kepada|beneficiary|to account|destination|bank penerima", re.I)
+# "DANA" (e-wallet) ditulis kapital; bedakan dari kata "dana" biasa (sumber dana, dana masuk, transfer dana)
+DANA_RX = re.compile(r"(?<!SUMBER )(?<!TRANSFER )(?<!Sumber )\bDANA\b(?! MASUK| KELUAR| masuk| keluar| DARURAT)")
+
+
+def _bank_in(text: str) -> list[tuple[int, str]]:
+    low = text.lower()
+    hits = []
+    for name, pat in BANKS.items():
+        if name == "DANA":
+            m = DANA_RX.search(text)
+        else:
+            m = re.search(pat, low)
+        if m:
+            hits.append((m.start(), name))
+    return sorted(hits)
+
+
+def find_bank(text: str) -> str:
+    """Tebak bank/e-wallet SUMBER bukti (aplikasi yang dipakai), bukan bank tujuan."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    # 1) nama aplikasi di bagian atas bukti
+    for ln in lines[:10]:
+        low = ln.lower()
+        for name, pat in APP_HINTS:
+            if re.search(pat, low):
+                return name
+        if DANA_RX.search(ln) and len(ln.strip()) <= 20:  # header "DANA"
+            return "DANA"
+    # 2) sebutan bank di baris yang bukan baris tujuan/penerima (dan bukan baris sesudah label tujuan)
+    prev_dest = False
+    for ln in lines:
+        is_dest = bool(DEST_LINE.search(ln))
+        if not is_dest and not prev_dest:
+            hits = _bank_in(ln)
+            if hits:
+                return hits[0][1]
+        prev_dest = is_dest and not _money_values(ln) and len(ln.split(":")[-1].strip()) < 3
+    # 3) apa pun yang disebut paling awal
+    hits = _bank_in(text)
+    return hits[0][1] if hits else ""
+
+
+NONCASH_RX = re.compile(r"qris|debit|kartu|card|edc|flazz|e-?money|brizzi|tapcash|transfer|virtual account|\bva\b|"
+                        r"go-?pay|\bovo\b|\bdana\b|shopee ?pay|link ?aja|non ?tunai|cashless", re.I)
+
+
+def find_payment(lines: list[str]) -> tuple[str, str]:
+    """Cara bayar di struk belanja: ('cash'|'noncash'|'', nama bank/e-wallet)."""
+    for ln in lines:
+        if re.search(r"\b(tunai|cash)\b", ln, re.I) and not re.search(r"non ?tunai|cashless|cashback", ln, re.I) \
+                and _money_values(ln):
+            return "cash", ""
+    for ln in lines:
+        if NONCASH_RX.search(ln) and not re.search(r"cashback|promo", ln, re.I):
+            hits = _bank_in(ln)
+            bank = hits[0][1] if hits else ""
+            if not bank and re.search(r"\bdana\b", ln, re.I):
+                bank = "DANA"
+            return "noncash", bank
+    return "", ""
+
+
+def find_merchant(lines: list[str], text: str) -> str:
+    low = text.lower()
+    for name in KNOWN_MERCHANTS:
+        if re.search(rf"(?<![a-z]){re.escape(name.lower())}(?![a-z])", low):
+            return name
+    for ln in lines[:6]:
+        clean = re.sub(r"[^A-Za-z0-9&.'\- ]", " ", ln).strip()
+        letters = sum(ch.isalpha() for ch in clean)
+        if letters < 3 or letters / max(1, len(clean)) < 0.5:
+            continue
+        if SKIP_MERCHANT_LINE.search(ln):
+            continue
+        return re.sub(r"\s+", " ", clean).title()[:40]
+    return ""
+
+
+def _value_after(label_rx: str, lines: list[str]) -> str:
+    for i, ln in enumerate(lines):
+        m = re.search(label_rx + r"\s*[:\-]?\s*(.*)$", ln, re.I)
+        if m:
+            val = m.group(1).strip(" :-")
+            if not val and i + 1 < len(lines):
+                val = lines[i + 1].strip()
+            if val:
+                return val
+    return ""
+
+
+def _tidy_name(s: str) -> str:
+    s = re.sub(r"\b\d[\d\s*xX.-]{5,}\b", "", s)      # buang nomor rekening
+    s = re.sub(r"\b(rp|idr)\b.*$", "", s, flags=re.I)
+    s = re.sub(r"\b(bank|bca|bri|bni|mandiri|via|saldo)\b.*$", "", s, flags=re.I)
+    s = re.sub(r"[^A-Za-z .'-]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" .-")
+    return s.title()[:40] if len(s) >= 3 else ""
+
+
+def _first_name_after(patterns: list[str], lines: list[str]) -> str:
+    for pat in patterns:
+        v = _tidy_name(_value_after(pat, lines))
+        if v:
+            return v
+    return ""
+
+
+def find_party(lines: list[str], incoming: bool) -> tuple[str, str]:
+    """Return (penerima, pengirim)."""
+    recipient = _first_name_after([
+        r"nama\s*penerima", r"beneficiary\s*name", r"nama\s*tujuan", r"\bpenerima\b", r"\bkepada\b",
+        r"dikirim\s*ke", r"transfer\s*ke", r"to\s*account", r"rekening\s*tujuan", r"^ke\b",
+    ], lines)
+    sender = _first_name_after([
+        r"nama\s*pengirim", r"\bpengirim\b", r"diterima\s*dari", r"received\s*from", r"\bdari\b",
+        r"\bfrom\b", r"\bsender\b",
+    ], lines)
+    return recipient, sender
+
+
+def find_memo(lines: list[str]) -> str:
+    v = _value_after(r"(?:berita|catatan|keterangan|deskripsi|remark|note|pesan)", lines)
+    return re.sub(r"\s+", " ", v).strip()[:60]
+
+
+def find_ref(lines: list[str]) -> str:
+    v = _value_after(
+        r"(?:no\.?\s*ref(?:erensi)?|nomor\s*referensi|reference(?:\s*no)?|ref\s*no|no\.?\s*transaksi|"
+        r"id\s*transaksi|transaction\s*id|no\.?\s*invoice|invoice\s*(?:no|number|#)|nomor\s*invoice|"
+        r"no\.?\s*faktur|trx\s*id|kode\s*transaksi)",
+        lines,
+    )
+    m = re.search(r"[A-Za-z0-9/-]{6,}", v)
+    return m.group(0) if m else ""
+
+
+def find_fee(lines: list[str]) -> float:
+    for ln in lines:
+        if re.search(r"biaya\s*(admin|transfer|layanan)|admin\s*fee|transfer\s*fee|biaya\s*transaksi", ln, re.I):
+            vals = [v for v in _money_values(ln) if v < 50_000]
+            if vals:
+                return vals[-1]
+            m = re.search(r"(?:rp|idr)\s*\.?\s*(\d{1,2}[.,]?\d{3})", ln, re.I)
+            if m:
+                return parse_number(m.group(1)) or 0.0
+    return 0.0
+
+
+def find_items(lines: list[str], total: float | None) -> list[tuple[str, float]]:
+    items = []
+    for ln in lines:
+        if EXCLUDE_KEYS.search(ln) or re.search(r"total|jumlah|bayar|tanggal|date|harga\s*jual|subtotal|grand", ln, re.I):
+            continue
+        m = re.match(r"^(.*?[A-Za-z]{3,}.*?)\s+(?:\d+\s*[xX@]\s*[\d.,]+\s+)?((?:rp\.?\s*)?[\d.,]{3,})\s*$", ln, re.I)
+        if not m:
+            continue
+        vals = _money_values(m.group(2))
+        if not vals:
+            continue
+        v = vals[-1]
+        if total and v > total:
+            continue
+        name = re.sub(r"\s+\d+\s*$", "", m.group(1)).strip(" .:-")
+        name = re.sub(r"\s+\w?\s*[xX@]\s*[\d.,]+$", "", name)
+        if 2 < len(name) <= 40:
+            items.append((name.title(), v))
+    return items[:25]
+
+
+def _line_value(lines: list[str], rx: str, exclude: str | None = None) -> float | None:
+    for ln in lines:
+        if re.search(rx, ln, re.I) and not (exclude and re.search(exclude, ln, re.I)):
+            vals = _money_values(ln)
+            if vals:
+                return vals[-1]
+    return None
+
+
+def cross_check(lines: list[str], total: float, items: list[tuple[str, float]]):
+    """Validasi nominal dengan sumber lain di struk yang sama.
+
+    Return (nominal_final, delta_keyakinan, catatan)."""
+    sources: dict[str, float] = {}
+    cash = _line_value(lines, r"\b(tunai|cash|uang\s*diterima)\b", r"total")
+    change = _line_value(lines, r"kembali|kembalian|change")
+    if cash and change is not None and cash > change:
+        sources["tunai − kembalian"] = round(cash - change, 2)
+    sub = _line_value(lines, r"harga\s*jual|sub\s*-?\s*total|total\s*belanja", r"grand")
+    if sub:
+        sources["subtotal/harga jual"] = sub
+    if len(items) >= 2:
+        sources["jumlah item"] = round(sum(v for _, v in items), 2)
+    if not sources:
+        return total, 0.0, None
+
+    def same(a, b):
+        return abs(a - b) <= 1.0
+
+    # voting: tiap sumber 1 suara, baris TOTAL 1,5 suara (seri -> TOTAL menang)
+    votes: list[tuple[float, float, list[str]]] = [(total, 1.5, ["total"])]
+    for k, v in sources.items():
+        for i, (val, w, names) in enumerate(votes):
+            if same(val, v):
+                votes[i] = (val, w + 1, names + [k])
+                break
+        else:
+            votes.append((v, 1.0, [k]))
+    best = max(votes, key=lambda x: x[1])
+    if same(best[0], total):
+        agree = [n for n in best[2] if n != "total"]
+        if agree:
+            return total, 0.1, f"Total cocok dengan {', '.join(agree)} ✔"
+    else:
+        return best[0], 0.0, (f"Nominal dikoreksi {rupiah_plain(total)} → {rupiah_plain(best[0])} "
+                              f"(cocok dengan {' & '.join(best[2])})")
+    if "tunai − kembalian" in sources:
+        return total, -0.35, (f"⚠️ Total {rupiah_plain(total)} tidak cocok dengan tunai − kembalian "
+                              f"({rupiah_plain(sources['tunai − kembalian'])}). Mohon cek nominal.")
+    return total, 0.0, None
+
+
+def rupiah_plain(v: float) -> str:
+    return "Rp" + f"{v:,.0f}".replace(",", ".")
+
+
+# ------------------------------------------------------------------ main
+def parse_receipt(text: str) -> ReceiptData:
+    lines = _clean_lines(text)
+    full = "\n".join(lines)
+    r = ReceiptData()
+
+    is_transfer = bool(TRANSFER_HINTS.search(full))
+    is_invoice = bool(INVOICE_HINTS.search(full))
+    incoming = bool(INCOMING_HINTS.search(full))
+
+    if (is_transfer or incoming) and not re.search(r"struk|kasir|cashier|qty|harga", full, re.I):
+        r.doc_type = "transfer"
+    elif is_invoice:
+        r.doc_type = "invoice"
+    r.direction = "income" if incoming else "expense"
+
+    r.amount, r.amount_line, amt_conf = find_total(lines)
+    r.date = find_date(full)
+    if r.doc_type == "transfer":
+        r.bank = find_bank(full)
+        r.pay_method = "noncash"
+    elif r.doc_type == "receipt":
+        # di struk, nama bank biasanya hanya muncul pada cara bayar (DEBIT BCA, QRIS ...)
+        r.pay_method, r.bank = find_payment(lines)
+    else:  # invoice: bank yang tertulis biasanya rekening tujuan penjual, bukan milik kita
+        r.pay_method = "noncash"
+    r.ref_no = find_ref(lines)
+    r.fee = find_fee(lines)
+
+    if r.doc_type == "transfer":
+        r.recipient, r.sender = find_party(lines, incoming)
+        r.memo = find_memo(lines)
+        r.merchant = r.recipient if r.direction == "expense" else r.sender
+    else:
+        r.merchant = find_merchant(lines, full)
+        r.items = find_items(lines, r.amount)
+
+    # validasi silang nominal (tunai-kembalian, subtotal, jumlah item)
+    if r.amount and r.doc_type != "transfer":
+        fixed, delta, note = cross_check(lines, r.amount, r.items)
+        if fixed != r.amount:
+            r.amount = fixed
+            r.items = find_items(lines, fixed)
+            amt_conf = 0.9
+        amt_conf = max(0.1, min(1.0, amt_conf + delta))
+        if note:
+            r.notes.append(note)
+
+    score = amt_conf * 0.7 + (0.15 if r.date else 0) + (0.15 if (r.merchant or r.bank) else 0)
+    r.confidence = round(score, 2)
+    if not r.date:
+        r.notes.append("Tanggal tidak terbaca, memakai tanggal hari ini")
+    return r

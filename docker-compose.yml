@@ -1,0 +1,8 @@
+services:
+  financebot:
+    build: .
+    container_name: financebot
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data      # database, bukti struk, dan state bot tersimpan di sini

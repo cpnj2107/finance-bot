@@ -1,0 +1,171 @@
+"""OCR gratis & offline memakai Tesseract + OpenCV.
+
+- Gambar (JPG/PNG/WebP/screenshot): beberapa varian preprocessing dijalankan,
+  hasil dengan confidence tertinggi dipakai.
+- PDF: teks diambil langsung (invoice digital); jika hasil kosong (PDF hasil scan),
+  halaman dirender ke gambar lalu di-OCR.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+import pytesseract
+from PIL import Image, ImageOps
+
+from . import config
+
+
+def _find_tesseract():
+    """Cari tesseract.exe di lokasi instalasi umum Windows (berguna saat berjalan di background)."""
+    import os
+    import shutil
+
+    custom = os.getenv("TESSERACT_CMD")
+    if custom:
+        pytesseract.pytesseract.tesseract_cmd = custom
+        return
+    if shutil.which("tesseract"):
+        return
+    for p in (r"C:\Program Files\Tesseract-OCR\tesseract.exe", r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+              os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe")):
+        if os.path.isfile(p):
+            pytesseract.pytesseract.tesseract_cmd = p
+            return
+
+
+_find_tesseract()
+
+
+@dataclass
+class OCRResult:
+    text: str
+    confidence: float
+    image_hash: str
+    method: str
+
+
+def _load(data: bytes) -> np.ndarray:
+    img = Image.open(io.BytesIO(data))
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+
+
+def perceptual_hash(data: bytes) -> str:
+    """dHash 64-bit: gambar sama yang dikirim ulang/dikompres tetap terdeteksi duplikat."""
+    try:
+        img = Image.open(io.BytesIO(data)).convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+        px = np.asarray(img, dtype=np.int16)
+        bits = (px[:, 1:] > px[:, :-1]).flatten()
+        return "%016x" % int("".join("1" if b else "0" for b in bits), 2)
+    except Exception:
+        return hashlib.sha1(data).hexdigest()[:16]
+
+
+def _deskew(gray: np.ndarray) -> np.ndarray:
+    try:
+        inv = cv2.bitwise_not(gray)
+        thr = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+        coords = np.column_stack(np.where(thr > 0))
+        if len(coords) < 100:
+            return gray
+        angle = cv2.minAreaRect(coords)[-1]
+        angle = -(90 + angle) if angle < -45 else -angle
+        if angle > 45:
+            angle -= 90
+        if abs(angle) < 0.5 or abs(angle) > 15:
+            return gray
+        h, w = gray.shape
+        M = cv2.getRotationMatrix2D((w // 2, h // 2), angle, 1.0)
+        return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    except Exception:
+        return gray
+
+
+def _variants(bgr: np.ndarray) -> list[tuple[str, np.ndarray]]:
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    # skala agar tinggi huruf cukup besar untuk Tesseract
+    target_w = 1400 if w < 1400 else min(w, 2200)
+    scale = target_w / w
+    if abs(scale - 1) > 0.05:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale,
+                          interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+    # mode gelap (screenshot dark mode) -> balik warna
+    if gray.mean() < 110:
+        gray = cv2.bitwise_not(gray)
+    gray = _deskew(gray)
+    den = cv2.fastNlMeansDenoising(gray, None, 10, 7, 21) if gray.size < 6_000_000 else gray
+    otsu = cv2.threshold(den, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+    adaptive = cv2.adaptiveThreshold(den, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 15)
+    return [("gray", gray), ("otsu", otsu), ("adaptive", adaptive)]
+
+
+def _run(img: np.ndarray, psm: int) -> tuple[str, float]:
+    cfg = f"--oem 1 --psm {psm} -c preserve_interword_spaces=1"
+    data = pytesseract.image_to_data(img, lang=config.OCR_LANG, config=cfg, output_type=pytesseract.Output.DICT)
+    confs = [float(c) for c, t in zip(data["conf"], data["text"]) if t.strip() and float(c) >= 0]
+    conf = sum(confs) / len(confs) if confs else 0.0
+    # susun ulang teks per baris
+    lines: dict[tuple, list[str]] = {}
+    for i, word in enumerate(data["text"]):
+        if not word.strip():
+            continue
+        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        lines.setdefault(key, []).append(word)
+    text = "\n".join(" ".join(ws) for _, ws in sorted(lines.items()))
+    # bonus kecil untuk teks yang memuat angka rupiah (yang kita butuhkan)
+    return text, conf
+
+
+def ocr_image(data: bytes) -> OCRResult:
+    bgr = _load(data)
+    best = ("", -1.0, "")
+    for name, img in _variants(bgr):
+        for psm in (4, 6):
+            try:
+                text, conf = _run(img, psm)
+            except pytesseract.TesseractError:
+                continue
+            score = conf + min(len(text), 400) / 40  # utamakan hasil yg panjang & yakin
+            if score > best[1]:
+                best = (text, score, f"{name}/psm{psm}", conf)
+        if best[1] > 92:  # sudah sangat bagus, hemat waktu
+            break
+    text, _, method, *rest = best
+    conf = rest[0] if rest else 0.0
+    return OCRResult(text=text, confidence=conf, image_hash=perceptual_hash(data), method=method)
+
+
+def ocr_pdf(data: bytes) -> OCRResult:
+    import pdfplumber
+
+    texts: list[str] = []
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        pages = pdf.pages[:5]
+        for p in pages:
+            t = p.extract_text(layout=False) or ""
+            texts.append(t)
+        joined = "\n".join(texts).strip()
+        if len(joined) > 30:
+            return OCRResult(joined, 99.0, hashlib.sha1(data).hexdigest()[:16], "pdf-text")
+        # PDF hasil scan -> render
+        out, confs = [], []
+        for p in pages:
+            pil = p.to_image(resolution=250).original
+            buf = io.BytesIO()
+            pil.save(buf, format="PNG")
+            r = ocr_image(buf.getvalue())
+            out.append(r.text)
+            confs.append(r.confidence)
+    return OCRResult("\n".join(out), sum(confs) / max(1, len(confs)),
+                     hashlib.sha1(data).hexdigest()[:16], "pdf-ocr")
+
+
+def extract_text(data: bytes, filename: str = "", mime: str = "") -> OCRResult:
+    if data[:4] == b"%PDF" or filename.lower().endswith(".pdf") or mime == "application/pdf":
+        return ocr_pdf(data)
+    return ocr_image(data)

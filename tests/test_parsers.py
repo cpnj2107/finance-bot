@@ -1,0 +1,99 @@
+"""Unit test parser (jalankan: python -m pytest -q)."""
+import os
+import tempfile
+from datetime import date, timedelta
+
+os.environ.setdefault("DB_PATH", tempfile.mktemp(suffix=".db"))
+os.environ.setdefault("RECEIPT_DIR", tempfile.mkdtemp())
+
+from bot.db import DB  # noqa: E402
+from bot.receipt_parser import parse_receipt  # noqa: E402
+from bot.text_parser import parse_message  # noqa: E402
+from bot.utils import parse_amount, parse_number, today  # noqa: E402
+
+
+def test_numbers():
+    assert parse_number("1.500.000") == 1500000
+    assert parse_number("25.000,50") == 25000.5
+    assert parse_number("1,250,000.00") == 1250000
+    assert parse_number("1,5") == 1.5
+    assert parse_amount("makan 25rb")[0] == 25000
+    assert parse_amount("gaji 7,5jt")[0] == 7500000
+    assert parse_amount("beli 2 porsi bakso 30k")[0] == 30000
+    assert parse_amount("Rp 350.000")[0] == 350000
+
+
+def _db():
+    db = DB(tempfile.mktemp(suffix=".db"))
+    db.ensure_user(1, "T", 1)
+    db.add_account(1, "BCA", "bank")
+    db.add_account(1, "GoPay", "ewallet")
+    return db
+
+
+def test_manual_text():
+    db = _db()
+    p = parse_message(db, 1, "kopi 18rb @gopay kemarin")[0]
+    assert (p.type, p.amount, p.account_name, p.category_name) == ("expense", 18000, "GoPay", "Makan & Minum")
+    assert p.date == today() - timedelta(days=1)
+    p = parse_message(db, 1, "+5jt gaji @bca")[0]
+    assert (p.type, p.category_name) == ("income", "Gaji")
+    p = parse_message(db, 1, "tf 1jt bca ke gopay")[0]
+    assert (p.type, p.account_name, p.to_account_name) == ("transfer", "BCA", "GoPay")
+    assert len(parse_message(db, 1, "bensin 50rb\nparkir 5rb\ntoken listrik 100rb")) == 3
+
+
+def test_alfamart_cash_bigger_than_total():
+    t = today().strftime("%d-%m-%Y")
+    text = f"""ALFAMART
+    JL. MARGONDA RAYA NO 10 DEPOK
+    {t} 18:22 KSR-1
+    BERAS 5KG            72.500
+    MINYAK GORENG 2L     38.900
+    TOTAL BELANJA       111.400
+    TUNAI               150.000
+    KEMBALI              38.600"""
+    r = parse_receipt(text)
+    assert r.amount == 111400
+    assert r.merchant == "Alfamart"
+    assert r.date == today()
+
+
+def test_livin_mandiri():
+    d = today() - timedelta(days=2)
+    text = f"""livin' by mandiri
+    Transfer Berhasil!
+    {d.day} {['', 'Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'][d.month]} {d.year}, 08:15 WIB
+    Penerima
+    ANDI WIJAYA
+    BRI - 0123 4567 8901 234
+    Nominal Transfer
+    Rp 2.000.000,00
+    Biaya Transfer Rp 2.500
+    Total Transaksi Rp 2.002.500
+    No. Referensi 239847120019"""
+    r = parse_receipt(text)
+    assert r.doc_type == "transfer"
+    assert r.amount in (2000000, 2002500)
+    assert r.recipient == "Andi Wijaya"
+    assert r.bank == "Mandiri"
+    assert r.fee == 2500
+    assert r.date == d
+
+
+def test_brimo_and_gopay():
+    r = parse_receipt("BRImo\nTransaksi Berhasil\nNominal Rp150.000\nPenerima: TOKO MAJU JAYA\nCatatan: bayar semen")
+    assert r.amount == 150000 and r.bank == "BRI" and r.memo == "bayar semen"
+    r = parse_receipt("gopay\nKamu menerima uang\nRp75.000\nDari: SARI\n2 Des 2026")
+    assert r.direction == "income" and r.amount == 75000 and r.sender == "Sari"
+
+
+def test_english_invoice():
+    r = parse_receipt("INVOICE #INV-4471\nDate: Dec 01, 2026\nBill To: Jockie\nService 1,250,000.00\n"
+                      "Tax 137,500.00\nAmount Due IDR 1,387,500.00")
+    assert r.doc_type == "invoice" and r.amount == 1387500 and r.ref_no == "INV-4471"
+
+
+def test_no_phone_numbers_as_amount():
+    r = parse_receipt("WARUNG BU SRI\nTelp 081234567890\nNasi rames 15.000\nEs teh 5.000\nTotal 20.000")
+    assert r.amount == 20000

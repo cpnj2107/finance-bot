@@ -1,0 +1,1296 @@
+"""Semua handler Telegram: perintah, pesan teks, foto/dokumen, tombol inline."""
+from __future__ import annotations
+
+import asyncio
+import functools
+import io
+import logging
+import re
+import secrets
+from datetime import date, timedelta
+
+from telegram import (InlineKeyboardButton as B, InlineKeyboardMarkup as K, InputFile, ReplyKeyboardMarkup,
+                      Update)
+from telegram.constants import ParseMode
+from telegram.ext import ContextTypes
+
+from . import config, reports
+from .categorizer import categorize, learn_from
+from .db import DB, next_occurrence
+from .exporter import export_csv, export_excel, parse_statement
+from .ocr import extract_text
+from .receipt_parser import parse_receipt
+from .text_parser import parse_message
+from .utils import (NAMA_BULAN, esc, parse_amount, parse_date_text, period_range, progress_bar, rupiah,
+                    today)
+
+log = logging.getLogger(__name__)
+HARI = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+db = DB()
+HTML = ParseMode.HTML
+
+MAIN_KB = ReplyKeyboardMarkup(
+    [["📊 Laporan", "👛 Saldo", "📜 Riwayat"],
+     ["🎯 Budget", "📈 Grafik", "🔍 Insight"],
+     ["🏁 Target", "🤝 Hutang", "❓ Bantuan"]],
+    resize_keyboard=True, is_persistent=True,
+    input_field_placeholder="cth: makan siang 25rb  •  kirim foto struk",
+)
+
+HELP = """<b>🤖 Asisten Keuangan — Panduan</b>
+
+<b>✍️ Catat manual</b> (cukup ketik):
+• <code>makan siang 25rb</code>
+• <code>kopi 18.000 @gopay kemarin #kantor</code>
+• <code>+5jt gaji @bca</code>  atau  <code>gaji 5jt</code>
+• <code>bensin 50k tgl 3/12</code>
+• <code>tf 1jt bca ke dana</code>  (pindah saldo antar dompet)
+• Kategori paksa: <code>kopi 20rb /hiburan</code>
+• Banyak sekaligus: tulis per baris.
+
+<b>📸 Catat otomatis</b>
+Kirim <b>foto struk</b>, <b>screenshot bukti transfer</b>, atau <b>PDF invoice</b>. Bot membaca total, tanggal, merchant/penerima, bank, no. referensi, lalu meminta konfirmasi. Duplikat otomatis terdeteksi.
+Dompet dipilih otomatis: bukti m-BCA → dompet BCA, DANA → DANA (dibuat otomatis bila belum ada); struk bayar TUNAI → Tunai.
+Kirim file <b>CSV/XLSX mutasi rekening</b> untuk import massal.
+
+<b>📊 Laporan & analisis</b>
+/laporan [hari|minggu|bulan|bulanlalu|tahun|12/2026]
+/grafik [periode] · /insight · /riwayat · /cari kata
+
+<b>👛 Dompet</b>
+/saldo · /dompet tambah BCA bank 2jt · /dompet default BCA · /dompet hapus BCA
+/dompet koreksi BCA 1.750.000 (samakan saldo dengan aplikasi bank)
+
+<b>🎯 Budget</b>: /budget · /budget makan 1,5jt · /budget total 6jt · /budget hapus makan
+<b>🏁 Target tabungan</b>: /target · /target tambah Laptop 12jt 31/12/2027 · /target isi 1 500rb
+<b>🤝 Hutang/Piutang</b>: /hutang Budi 500rb · /piutang Andi 200rb · /hutang · /bayar 3 100rb
+<b>🔁 Transaksi rutin</b>: /rutin tambah bulanan 25 1,5jt sewa kos @bca · /rutin · /rutin hapus 2
+<b>🏷 Kategori</b>: /kategori · /kategori tambah Kucing pengeluaran 🐱 · /kategori kata Kucing whiskas,pasir
+
+<b>⚙️ Lainnya</b>
+/hapus [id] · /undo (hapus transaksi terakhir)
+/export [periode] (Excel) · /csv · /backup (file database)
+/pengingat on|off
+/dashboard (link dashboard web di browser)
+/versi · /update (cek pembaruan aplikasi di VPS)"""
+
+
+# ====================================================================== util
+def guard(fn):
+    """Batasi akses ke ALLOWED_USER_IDS & pastikan user terdaftar."""
+    @functools.wraps(fn)
+    async def wrapper(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *a, **kw):
+        u = update.effective_user
+        if not u:
+            return
+        if config.ALLOWED_USER_IDS and u.id not in config.ALLOWED_USER_IDS:
+            if update.effective_message:
+                await update.effective_message.reply_text(
+                    f"⛔ Akses ditolak. ID Telegram Anda: <code>{u.id}</code>\n"
+                    "Tambahkan ID ini ke ALLOWED_USER_IDS di file .env.", parse_mode=HTML)
+            return
+        db.ensure_user(u.id, u.full_name, update.effective_chat.id)
+        return await fn(update, ctx, *a, **kw)
+    return wrapper
+
+
+async def reply(update: Update, text: str, kb=None, **kw):
+    msg = update.effective_message
+    return await msg.reply_text(text, parse_mode=HTML, reply_markup=kb, disable_web_page_preview=True, **kw)
+
+
+def _args(ctx) -> list[str]:
+    return list(ctx.args or [])
+
+
+def tx_card(t) -> str:
+    icon = {"expense": "💸", "income": "💰", "transfer": "🔁"}[t["type"]]
+    jenis = {"expense": "Pengeluaran", "income": "Pemasukan", "transfer": "Transfer"}[t["type"]]
+    d = date.fromisoformat(t["date"])
+    lines = [f"{icon} <b>{jenis} tercatat</b>  <code>#{t['id']}</code>",
+             f"Nominal : <b>{rupiah(t['amount'])}</b>"]
+    if t["type"] == "transfer":
+        lines.append(f"Dompet  : {esc(t['acc_name'])} → {esc(t['to_acc_name'])}")
+    else:
+        lines.append(f"Kategori: {t['cat_icon'] or ''} {esc(t['cat_name'] or '-')}")
+        lines.append(f"Dompet  : {esc(t['acc_name'] or '-')}")
+    lines.append(f"Tanggal : {d:%d/%m/%Y}")
+    if t["note"]:
+        lines.append(f"Catatan : {esc(t['note'])}")
+    if t["merchant"] and t["merchant"] != t["note"]:
+        lines.append(f"Pihak   : {esc(t['merchant'])}")
+    if t["ref_no"]:
+        lines.append(f"No. ref : <code>{esc(t['ref_no'])}</code>")
+    return "\n".join(lines)
+
+
+def tx_kb(tx_id: int, type_: str) -> K:
+    rows = []
+    if type_ != "transfer":
+        rows.append([B("🏷 Kategori", callback_data=f"tc:{tx_id}"), B("👛 Dompet", callback_data=f"ta:{tx_id}"),
+                     B("🔄 Jenis", callback_data=f"tf:{tx_id}")])
+    rows.append([B("💵 Nominal", callback_data=f"te:{tx_id}:amount"), B("📅 Tanggal", callback_data=f"td:{tx_id}"),
+                 B("📝 Catatan", callback_data=f"te:{tx_id}:note")])
+    rows.append([B("🗑 Hapus", callback_data=f"tx:{tx_id}")])
+    return K(rows)
+
+
+def cat_kb(uid: int, type_: str, prefix: str) -> K:
+    cats = db.categories(uid, type_)
+    rows, row = [], []
+    for c in cats:
+        row.append(B(f"{c['icon']} {c['name']}"[:30], callback_data=f"{prefix}:{c['id']}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return K(rows)
+
+
+def acc_kb(uid: int, prefix: str) -> K:
+    accs = db.accounts(uid)
+    rows = [[B(a["name"], callback_data=f"{prefix}:{a['id']}") for a in accs[i:i + 3]] for i in range(0, len(accs), 3)]
+    return K(rows)
+
+
+def date_kb(prefix: str) -> K:
+    t = today()
+    opts = [("Hari ini", t), ("Kemarin", t - timedelta(days=1)), ("2 hari lalu", t - timedelta(days=2)),
+            ("3 hari lalu", t - timedelta(days=3))]
+    rows = [[B(f"{lbl} ({d:%d/%m})", callback_data=f"{prefix}:{d.isoformat()}")] for lbl, d in opts]
+    rows.append([B("⌨️ Ketik tanggal lain", callback_data=f"{prefix}:ketik")])
+    return K(rows)
+
+
+async def after_save(update: Update, uid: int, tx_id: int, low_conf: bool = False, quiet: bool = False):
+    t = db.get_tx(tx_id, uid)
+    text = tx_card(t)
+    if t["type"] == "expense":
+        alert = reports.budget_alert(db, uid, t["category_id"], date.fromisoformat(t["date"]))
+        if alert:
+            text += "\n\n" + alert
+    if t["type"] != "transfer" and t["account_id"]:
+        text += f"\n\n👛 Saldo {esc(t['acc_name'])}: {rupiah(db.balance(t['account_id']))}"
+    if low_conf:
+        text += "\n\n❔ Kategori belum yakin, pilih yang benar (bot akan mengingatnya):"
+        await reply(update, text, cat_kb(uid, t["type"], f"tcs:{tx_id}"))
+    elif not quiet:
+        await reply(update, text, tx_kb(tx_id, t["type"]))
+
+
+# ====================================================================== commands
+@guard
+async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    name = esc(update.effective_user.first_name or "")
+    await reply(update,
+                f"Halo {name}! 👋 Saya asisten keuangan pribadi Anda.\n\n"
+                "Ketik transaksi seperti <code>makan siang 25rb</code>, atau kirim <b>foto struk / bukti transfer / "
+                "PDF invoice</b> dan saya akan mencatatnya otomatis.\n\n"
+                "Langkah awal yang disarankan:\n"
+                "1️⃣ Tambah dompet: <code>/dompet tambah BCA bank 2jt</code>\n"
+                "2️⃣ Atur budget: <code>/budget total 5jt</code>\n"
+                "3️⃣ Ketik /bantuan untuk semua fitur.", MAIN_KB)
+
+
+@guard
+async def cmd_help(update: Update, ctx):
+    await reply(update, HELP, MAIN_KB)
+
+
+@guard
+async def cmd_saldo(update: Update, ctx):
+    await reply(update, reports.balance_text(db, update.effective_user.id))
+
+
+def _period_kb(prefix: str) -> K:
+    return K([[B("Hari ini", callback_data=f"{prefix}:hari"), B("Minggu ini", callback_data=f"{prefix}:minggu"),
+               B("Bulan ini", callback_data=f"{prefix}:bulan")],
+              [B("Bulan lalu", callback_data=f"{prefix}:bulanlalu"), B("Tahun ini", callback_data=f"{prefix}:tahun")]])
+
+
+@guard
+async def cmd_laporan(update: Update, ctx):
+    uid = update.effective_user.id
+    p = (_args(ctx) or ["bulan"])[0]
+    s, e, label = period_range(p)
+    await reply(update, reports.summary_text(db, uid, s, e, label), _period_kb("rp"))
+
+
+@guard
+async def cmd_grafik(update: Update, ctx):
+    uid = update.effective_user.id
+    p = (_args(ctx) or ["bulan"])[0]
+    await send_charts(update, uid, p)
+
+
+async def send_charts(update: Update, uid: int, p: str):
+    s, e, label = period_range(p)
+    msg = update.effective_message
+    await msg.chat.send_action("upload_photo")
+    imgs = await asyncio.to_thread(lambda: [
+        reports.chart_category(db, uid, s, e, label),
+        reports.chart_daily(db, uid, s, e, label) if (e - s).days >= 6 else None,
+        reports.chart_trend(db, uid, 6),
+    ])
+    sent = False
+    for img in imgs:
+        if img:
+            await msg.reply_photo(img)
+            sent = True
+    if not sent:
+        await reply(update, "Belum ada data untuk dibuat grafik.")
+
+
+@guard
+async def cmd_insight(update: Update, ctx):
+    await reply(update, reports.insights(db, update.effective_user.id))
+
+
+@guard
+async def cmd_riwayat(update: Update, ctx):
+    await send_history(update, update.effective_user.id, 0)
+
+
+async def send_history(update: Update, uid: int, page: int, search: str | None = None, edit=False):
+    per = 15
+    rows = db.list_tx(uid, limit=per + 1, offset=page * per, search=search)
+    has_more = len(rows) > per
+    rows = rows[:per]
+    if not rows:
+        text = "Tidak ada transaksi." if not search else f"Tidak ditemukan transaksi untuk “{esc(search)}”."
+        return await reply(update, text)
+    head = f"🔎 Hasil “{esc(search)}”" if search else "📜 <b>Riwayat transaksi</b>"
+    lines = [head, ""]
+    cur = None
+    for t in rows:
+        if t["date"] != cur:
+            cur = t["date"]
+            dd = date.fromisoformat(cur)
+            lines.append(f"<b>{HARI[dd.weekday()]}, {dd:%d/%m/%Y}</b>")
+        sign = "+" if t["type"] == "income" else "−" if t["type"] == "expense" else "⇄"
+        icon = t["cat_icon"] or "🔁"
+        lines.append(f"<code>#{t['id']:<4}</code> {icon} {sign}{rupiah(t['amount'])} "
+                     f"· {esc((t['note'] or t['cat_name'] or '')[:28])}")
+    if search:
+        tot_e = sum(t["amount"] for t in rows if t["type"] == "expense")
+        lines.append(f"\nΣ pengeluaran di daftar ini: {rupiah(tot_e)}")
+    lines.append("\nKetik <code>/hapus ID</code> untuk menghapus atau tap tombol untuk lihat detail.")
+    nav = []
+    key = (search or "")[:20]
+    if page > 0:
+        nav.append(B("⬅️ Baru", callback_data=f"hp:{page - 1}:{key}"))
+    if has_more:
+        nav.append(B("Lama ➡️", callback_data=f"hp:{page + 1}:{key}"))
+    detail = [B(f"#{t['id']}", callback_data=f"tv:{t['id']}") for t in rows[:10]]
+    kb = K([detail[:5], detail[5:10], nav] if nav else [detail[:5], detail[5:10]])
+    text = "\n".join(lines)
+    if edit and update.callback_query:
+        await update.callback_query.edit_message_text(text, parse_mode=HTML, reply_markup=kb)
+    else:
+        await reply(update, text, kb)
+
+
+@guard
+async def cmd_cari(update: Update, ctx):
+    q = " ".join(_args(ctx)).strip()
+    if not q:
+        return await reply(update, "Contoh: <code>/cari kopi</code>")
+    await send_history(update, update.effective_user.id, 0, search=q)
+
+
+@guard
+async def cmd_hapus(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if a and a[0].lstrip("#").isdigit():
+        tx_id = int(a[0].lstrip("#"))
+    else:
+        last = db.last_tx(uid)
+        if not last:
+            return await reply(update, "Belum ada transaksi.")
+        tx_id = last["id"]
+    t = db.get_tx(tx_id, uid)
+    if not t:
+        return await reply(update, "Transaksi tidak ditemukan.")
+    await reply(update, tx_card(t) + "\n\nHapus transaksi ini?",
+                K([[B("🗑 Ya, hapus", callback_data=f"tX:{tx_id}"), B("Batal", callback_data="noop")]]))
+
+
+@guard
+async def cmd_undo(update: Update, ctx):
+    uid = update.effective_user.id
+    last = db.last_tx(uid)
+    if not last:
+        return await reply(update, "Belum ada transaksi.")
+    t = db.get_tx(last["id"], uid)
+    db.delete_tx(last["id"], uid)
+    await reply(update, f"↩️ Dihapus: #{t['id']} {esc(t['note'])} {rupiah(t['amount'])}")
+
+
+# ---------------------------------------------------------------- dompet
+KINDS = {"tunai": "cash", "cash": "cash", "bank": "bank", "rekening": "bank", "ewallet": "ewallet",
+         "e-wallet": "ewallet", "dompetdigital": "ewallet", "kartukredit": "credit", "kredit": "credit", "cc": "credit"}
+
+
+@guard
+async def cmd_dompet(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if not a:
+        return await reply(update, reports.balance_text(db, uid) +
+                           "\n\n<code>/dompet tambah NAMA [bank|ewallet|tunai|kredit] [saldo awal]</code>\n"
+                           "<code>/dompet default NAMA</code> · <code>/dompet koreksi NAMA saldo</code> · "
+                           "<code>/dompet hapus NAMA</code>")
+    sub = a[0].lower()
+    if sub in ("tambah", "add", "baru"):
+        if len(a) < 2:
+            return await reply(update, "Contoh: <code>/dompet tambah BCA bank 2jt</code>")
+        name = a[1]
+        kind = "bank"
+        rest = a[2:]
+        if rest and rest[0].lower() in KINDS:
+            kind = KINDS[rest[0].lower()]
+            rest = rest[1:]
+        elif name.lower() in ("dana", "ovo", "gopay", "shopeepay", "linkaja"):
+            kind = "ewallet"
+        initial, _ = parse_amount(" ".join(rest) + " ") if rest else (0, None)
+        if rest and rest[0] in ("0", "nol"):
+            initial = 0
+        db.add_account(uid, name, kind, initial or 0)
+        return await reply(update, f"✅ Dompet <b>{esc(name)}</b> ditambahkan (saldo awal {rupiah(initial or 0)}).")
+    if sub == "default" and len(a) > 1:
+        acc = db.account_by_name(uid, a[1])
+        if not acc:
+            return await reply(update, "Dompet tidak ditemukan.")
+        db.set_default_account(uid, acc["id"])
+        return await reply(update, f"⭐ Dompet default sekarang <b>{esc(acc['name'])}</b>.")
+    if sub in ("hapus", "arsip") and len(a) > 1:
+        acc = db.account_by_name(uid, a[1])
+        if not acc:
+            return await reply(update, "Dompet tidak ditemukan.")
+        db.archive_account(acc["id"])
+        return await reply(update, f"🗄 Dompet <b>{esc(acc['name'])}</b> diarsipkan (riwayat tetap tersimpan).")
+    if sub in ("koreksi", "sesuaikan", "set") and len(a) > 2:
+        acc = db.account_by_name(uid, a[1])
+        target, _ = parse_amount(" ".join(a[2:]))
+        if not acc or target is None:
+            return await reply(update, "Contoh: <code>/dompet koreksi BCA 1.750.000</code>")
+        cur = db.balance(acc["id"])
+        diff = target - cur
+        if abs(diff) < 1:
+            return await reply(update, "Saldo sudah sesuai 👍")
+        db.run("UPDATE accounts SET initial_balance=initial_balance+? WHERE id=?", (diff, acc["id"]))
+        return await reply(update, f"🔧 Saldo {esc(acc['name'])} disesuaikan {rupiah(diff, sign=True)} → "
+                                   f"<b>{rupiah(target)}</b>")
+    await reply(update, "Perintah tidak dikenal. Ketik /dompet untuk bantuan.")
+
+
+# ---------------------------------------------------------------- budget
+@guard
+async def cmd_budget(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if not a:
+        return await reply(update, reports.budget_text(db, uid))
+    if a[0].lower() == "hapus" and len(a) > 1:
+        if a[1].lower() == "total":
+            db.delete_budget(uid, None)
+            return await reply(update, "Budget total dihapus.")
+        cat = db.category_by_name(uid, " ".join(a[1:]), "expense")
+        if not cat:
+            return await reply(update, "Kategori tidak ditemukan.")
+        db.delete_budget(uid, cat["id"])
+        return await reply(update, f"Budget {esc(cat['name'])} dihapus.")
+    text = " ".join(a)
+    amount, span = parse_amount(text)
+    if not amount:
+        return await reply(update, "Contoh: <code>/budget makan 1,5jt</code> atau <code>/budget total 6jt</code>")
+    name = (text[: span[0]] + text[span[1]:]).strip()
+    if name.lower() in ("total", "semua", "all", ""):
+        db.set_budget(uid, None, amount)
+        return await reply(update, f"🎯 Budget TOTAL bulanan: <b>{rupiah(amount)}</b>\n\n" + reports.budget_text(db, uid))
+    cat = db.category_by_name(uid, name, "expense")
+    if not cat:
+        return await reply(update, f"Kategori “{esc(name)}” tidak ditemukan. Lihat /kategori")
+    db.set_budget(uid, cat["id"], amount)
+    await reply(update, f"🎯 Budget {cat['icon']} <b>{esc(cat['name'])}</b>: {rupiah(amount)}/bulan\n\n" +
+                reports.budget_text(db, uid))
+
+
+# ---------------------------------------------------------------- kategori
+@guard
+async def cmd_kategori(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if a and a[0].lower() == "tambah" and len(a) > 1:
+        name = a[1]
+        type_ = "income" if len(a) > 2 and a[2].lower() in ("pemasukan", "income", "masuk") else "expense"
+        icon = a[3] if len(a) > 3 else ("💰" if type_ == "income" else "📦")
+        db.add_category(uid, name, type_, icon)
+        return await reply(update, f"✅ Kategori {icon} <b>{esc(name)}</b> ({'pemasukan' if type_ == 'income' else 'pengeluaran'}) dibuat.\n"
+                                   f"Tambah kata kunci: <code>/kategori kata {esc(name)} kata1,kata2</code>")
+    if a and a[0].lower() in ("kata", "keyword") and len(a) > 2:
+        cat = db.category_by_name(uid, a[1])
+        if not cat:
+            return await reply(update, "Kategori tidak ditemukan.")
+        words = " ".join(a[2:]).split(",")
+        db.add_keywords(cat["id"], words)
+        return await reply(update, f"🔑 Kata kunci ditambahkan ke {cat['icon']} {esc(cat['name'])}: {esc(', '.join(words))}")
+    lines = ["🏷 <b>Kategori</b>", "", "<b>Pengeluaran</b>"]
+    lines += [f"{c['icon']} {esc(c['name'])}" for c in db.categories(uid, "expense")]
+    lines += ["", "<b>Pemasukan</b>"]
+    lines += [f"{c['icon']} {esc(c['name'])}" for c in db.categories(uid, "income")]
+    learned = db.learned(uid)
+    if learned:
+        lines += ["", f"🧠 Pola yang sudah dipelajari: {len(learned)}"]
+    lines += ["", "<code>/kategori tambah Nama [pengeluaran|pemasukan] [ikon]</code>",
+              "<code>/kategori kata Nama kata1,kata2</code>"]
+    await reply(update, "\n".join(lines))
+
+
+# ---------------------------------------------------------------- target tabungan
+@guard
+async def cmd_target(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if a and a[0].lower() in ("tambah", "baru") and len(a) > 2:
+        text = " ".join(a[1:])
+        d, text = parse_date_text(text)
+        amount, span = parse_amount(text)
+        if not amount:
+            return await reply(update, "Contoh: <code>/target tambah Laptop 12jt 31/12/2027</code>")
+        name = (text[: span[0]] + text[span[1]:]).strip() or "Target"
+        gid = db.add_goal(uid, name, amount, d)
+        return await reply(update, f"🏁 Target <b>{esc(name)}</b> #{gid} dibuat: {rupiah(amount)}"
+                                   + (f" sebelum {d:%d/%m/%Y}" if d else ""))
+    if a and a[0].lower() in ("isi", "setor", "nabung") and len(a) > 2 and a[1].isdigit():
+        g = db.goal(int(a[1]), uid)
+        amount, _ = parse_amount(" ".join(a[2:]))
+        if not g or not amount:
+            return await reply(update, "Contoh: <code>/target isi 1 500rb</code>")
+        db.goal_add(g["id"], amount)
+        g = db.goal(g["id"], uid)
+        done = " 🎉 TERCAPAI!" if g["done"] else ""
+        return await reply(update, f"💪 +{rupiah(amount)} ke <b>{esc(g['name'])}</b>: "
+                                   f"{rupiah(g['saved'])}/{rupiah(g['target'])}{done}")
+    if a and a[0].lower() == "hapus" and len(a) > 1 and a[1].isdigit():
+        db.delete_goal(int(a[1]), uid)
+        return await reply(update, "Target dihapus.")
+    goals = db.goals(uid)
+    if not goals:
+        return await reply(update, "Belum ada target.\n<code>/target tambah Dana Darurat 20jt 31/12/2027</code>")
+    lines = ["🏁 <b>Target Tabungan</b>", ""]
+    for g in goals:
+        ratio = g["saved"] / g["target"] if g["target"] else 0
+        lines.append(f"<b>#{g['id']} {esc(g['name'])}</b>")
+        lines.append(f"{progress_bar(ratio, 12)} {ratio * 100:.0f}%")
+        lines.append(f"{rupiah(g['saved'])} / {rupiah(g['target'])}")
+        if g["deadline"]:
+            dl = date.fromisoformat(g["deadline"])
+            months = max(1, (dl.year - today().year) * 12 + dl.month - today().month)
+            need = max(0, g["target"] - g["saved"])
+            lines.append(f"Tenggat {dl:%d/%m/%Y} · perlu ±{rupiah(need / months)}/bulan")
+        lines.append("")
+    lines.append("<code>/target isi ID nominal</code> untuk menambah tabungan")
+    await reply(update, "\n".join(lines))
+
+
+# ---------------------------------------------------------------- hutang / piutang
+async def _debt_add(update: Update, ctx, kind: str):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if not a:
+        return await send_debts(update, uid)
+    text = " ".join(a)
+    due, text = parse_date_text(text)
+    amount, span = parse_amount(text)
+    if not amount:
+        return await reply(update, f"Contoh: <code>/{kind} Budi 500rb tgl 30/12 beli ban</code>")
+    before = text[: span[0]].strip()
+    after = text[span[1]:].strip()
+    if before:
+        person, note = before, after
+    elif after:
+        person, note = after.split()[0], " ".join(after.split()[1:])
+    else:
+        person, note = "?", ""
+    did = db.add_debt(uid, kind, person, amount, note, due)
+    arah = "Anda berhutang ke" if kind == "hutang" else "Piutang (dipinjam oleh)"
+    await reply(update, f"🤝 {arah} <b>{esc(person)}</b>: {rupiah(amount)} (#{did})"
+                        + (f"\nJatuh tempo {due:%d/%m/%Y}" if due else "")
+                        + "\nCatat pelunasan: <code>/bayar ID nominal</code>")
+
+
+@guard
+async def cmd_hutang(update: Update, ctx):
+    await _debt_add(update, ctx, "hutang")
+
+
+@guard
+async def cmd_piutang(update: Update, ctx):
+    await _debt_add(update, ctx, "piutang")
+
+
+async def send_debts(update: Update, uid: int):
+    ds = db.debts(uid)
+    if not ds:
+        return await reply(update, "Tidak ada hutang/piutang aktif 🎉\n"
+                                   "<code>/hutang Budi 500rb</code> · <code>/piutang Andi 200rb</code>")
+    lines = ["🤝 <b>Hutang & Piutang</b>"]
+    for kind, title in (("hutang", "🔻 Saya berhutang"), ("piutang", "🔺 Orang berhutang ke saya")):
+        items = [d for d in ds if d["kind"] == kind]
+        if not items:
+            continue
+        lines += ["", f"<b>{title}</b>"]
+        total = 0
+        for d in items:
+            sisa = d["amount"] - d["paid"]
+            total += sisa
+            due = ""
+            if d["due"]:
+                dd = date.fromisoformat(d["due"])
+                late = " ⚠️ lewat tempo" if dd < today() else ""
+                due = f" · tempo {dd:%d/%m}{late}"
+            lines.append(f"#{d['id']} {esc(d['person'])}: <b>{rupiah(sisa)}</b>{due}"
+                         + (f"\n   <i>{esc(d['note'])}</i>" if d["note"] else ""))
+        lines.append(f"Σ {rupiah(total)}")
+    lines.append("\n<code>/bayar ID nominal [@dompet]</code> untuk mencatat pelunasan")
+    await reply(update, "\n".join(lines))
+
+
+@guard
+async def cmd_bayar(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if len(a) < 1 or not a[0].lstrip("#").isdigit():
+        return await reply(update, "Contoh: <code>/bayar 3 100rb @bca</code> (tanpa nominal = lunas)")
+    d = db.debt(int(a[0].lstrip("#")), uid)
+    if not d:
+        return await reply(update, "Data hutang/piutang tidak ditemukan.")
+    rest = " ".join(a[1:])
+    acc = None
+    m = re.search(r"@([\w.-]+)", rest)
+    if m:
+        acc = db.account_by_name(uid, m.group(1))
+        rest = rest.replace(m.group(0), "")
+    acc = acc or db.default_account(uid)
+    amount, _ = parse_amount(rest)
+    sisa = d["amount"] - d["paid"]
+    amount = min(amount or sisa, sisa)
+    db.pay_debt(d["id"], amount)
+    type_ = "expense" if d["kind"] == "hutang" else "income"
+    cat = db.category_by_name(uid, "Hutang & Piutang", type_)
+    if not cat:
+        db.add_category(uid, "Hutang & Piutang", type_, "🤝", "hutang,piutang,pinjam,pinjaman")
+        cat = db.category_by_name(uid, "Hutang & Piutang", type_)
+    note = f"{'Bayar hutang ke' if type_ == 'expense' else 'Terima piutang dari'} {d['person']}"
+    tx_id = db.add_tx(uid, type_, amount, category_id=cat["id"], account_id=acc["id"], note=note,
+                      merchant=d["person"], source="debt")
+    d = db.debt(d["id"], uid)
+    status = "✅ LUNAS" if d["settled"] else f"sisa {rupiah(d['amount'] - d['paid'])}"
+    await reply(update, f"{note}: {rupiah(amount)} — {status}")
+    await after_save(update, uid, tx_id)
+
+
+# ---------------------------------------------------------------- transaksi rutin
+FREQS = {"harian": "harian", "mingguan": "mingguan", "bulanan": "bulanan", "tahunan": "tahunan",
+         "daily": "harian", "weekly": "mingguan", "monthly": "bulanan", "yearly": "tahunan"}
+
+
+@guard
+async def cmd_rutin(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    if a and a[0].lower() == "hapus" and len(a) > 1 and a[1].isdigit():
+        db.delete_recurring(int(a[1]), uid)
+        return await reply(update, "Transaksi rutin dihentikan.")
+    if a and a[0].lower() == "tambah" and len(a) > 2:
+        freq = FREQS.get(a[1].lower())
+        if not freq:
+            return await reply(update, "Frekuensi: harian | mingguan | bulanan | tahunan")
+        rest = a[2:]
+        t = today()
+        start = t
+        if freq == "bulanan" and rest and rest[0].isdigit() and int(rest[0]) <= 31 and len(rest) > 1:
+            day = int(rest.pop(0))
+            import calendar
+            day_ok = min(day, calendar.monthrange(t.year, t.month)[1])
+            start = date(t.year, t.month, day_ok)
+            if start < t:
+                start = next_occurrence(start, "bulanan")
+        parsed = parse_message(db, uid, " ".join(rest))
+        if not parsed:
+            return await reply(update, "Contoh: <code>/rutin tambah bulanan 25 1,5jt sewa kos @bca</code>")
+        p = parsed[0]
+        rid = db.add_recurring(uid, p.type, p.amount, p.category_id, p.account_id, p.note, freq, start)
+        return await reply(update, f"🔁 Rutin #{rid}: {esc(p.note)} {rupiah(p.amount)} ({freq}), "
+                                   f"mulai {start:%d/%m/%Y}. Akan dicatat otomatis.")
+    rs = db.recurring(uid)
+    if not rs:
+        return await reply(update, "Belum ada transaksi rutin.\n"
+                                   "<code>/rutin tambah bulanan 25 1,5jt sewa kos @bca</code>\n"
+                                   "<code>/rutin tambah bulanan 1 +7jt gaji @bca</code>\n"
+                                   "<code>/rutin tambah mingguan 50rb uang saku anak</code>")
+    lines = ["🔁 <b>Transaksi Rutin</b>", ""]
+    for r in rs:
+        sign = "+" if r["type"] == "income" else "−"
+        lines.append(f"#{r['id']} {r['cat_icon'] or ''} {esc(r['note'])} {sign}{rupiah(r['amount'])} · {r['freq']} · "
+                     f"berikutnya {date.fromisoformat(r['next_date']):%d/%m/%Y}")
+    lines.append("\n<code>/rutin hapus ID</code>")
+    await reply(update, "\n".join(lines))
+
+
+# ---------------------------------------------------------------- export / backup
+@guard
+async def cmd_export(update: Update, ctx):
+    uid = update.effective_user.id
+    p = (_args(ctx) or ["tahun"])[0]
+    s, e, label = period_range(p)
+    data = await asyncio.to_thread(export_excel, db, uid, s, e)
+    fname = f"Keuangan_{s:%Y%m%d}-{e:%Y%m%d}.xlsx"
+    await update.effective_message.reply_document(InputFile(io.BytesIO(data), filename=fname),
+                                                  caption=f"📗 Laporan {label}\nSheet pertama berisi Dashboard (ringkasan, grafik, budget); "
+                                                          "rincian ada di sheet Transaksi.")
+
+
+@guard
+async def cmd_csv(update: Update, ctx):
+    uid = update.effective_user.id
+    p = (_args(ctx) or ["tahun"])[0]
+    s, e, label = period_range(p)
+    data = export_csv(db, uid, s, e)
+    await update.effective_message.reply_document(InputFile(io.BytesIO(data), filename=f"transaksi_{s:%Y%m%d}.csv"),
+                                                  caption=f"CSV {label}")
+
+
+@guard
+async def cmd_backup(update: Update, ctx):
+    import sqlite3
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".db") as tmp:
+        dst = sqlite3.connect(tmp.name)
+        db.conn.backup(dst)
+        dst.close()
+        data = open(tmp.name, "rb").read()
+    await update.effective_message.reply_document(
+        InputFile(io.BytesIO(data), filename=f"backup_keuangan_{today():%Y%m%d}.db"),
+        caption="💾 Backup database (berisi data semua pengguna bot ini). Simpan di tempat aman.")
+
+
+@guard
+async def cmd_pengingat(update: Update, ctx):
+    uid = update.effective_user.id
+    a = _args(ctx)
+    on = not (a and a[0].lower() in ("off", "mati", "0"))
+    db.set_reminder(uid, on)
+    await reply(update, f"🔔 Pengingat harian {'aktif' if on else 'dimatikan'} (jam {config.DAILY_REMINDER}).")
+
+
+@guard
+async def cmd_dashboard(update: Update, ctx):
+    from . import web
+
+    links = web.urls()
+    if not links:
+        return await reply(update, "Dashboard web belum aktif. Pastikan WEB_ENABLED=1 di file .env lalu jalankan ulang bot.")
+    lines = ["🖥 <b>Dashboard web</b>", "", f"Di komputer yang menjalankan bot:\n{links[0]}"]
+    if len(links) > 1:
+        lines.append(f"\nDari HP/laptop lain di WiFi yang sama:\n{links[1]}")
+        if config.WEB_PIN:
+            lines.append("(masuk dengan PIN dashboard)")
+    else:
+        lines.append("\nIngin membuka dari HP? Di file .env isi <code>WEB_HOST=0.0.0.0</code> dan "
+                     "<code>WEB_PIN=angka_rahasia</code>, lalu jalankan ulang bot.")
+    await reply(update, "\n".join(lines))
+
+
+@guard
+async def cmd_versi(update: Update, ctx):
+    upd_log = config.DB_PATH.parent / "update.log"
+    last = ""
+    if upd_log.exists():
+        lines = [ln for ln in upd_log.read_text(errors="ignore").splitlines() if ln.strip()]
+        last = "\n".join(lines[-3:])
+    await reply(update, f"🏷 Versi aplikasi: <b>{esc(config.app_version())}</b>"
+                        + (f"\n\nRiwayat update terakhir:\n<pre>{esc(last)}</pre>" if last else "")
+                        + "\n\n<code>/update</code> untuk memeriksa pembaruan sekarang (khusus di VPS).")
+
+
+@guard
+async def cmd_update(update: Update, ctx):
+    """Minta updater di VPS memeriksa pembaruan sekarang (dipantau oleh systemd path unit)."""
+    flag = config.DB_PATH.parent / "update.request"
+    import os as _os
+
+    if not _os.path.exists("/etc/systemd/system/financebot-update.path"):
+        return await reply(update, "Auto-update hanya tersedia bila bot dipasang di VPS dengan setup_vps.sh.\n"
+                                   "Di Windows, update dengan mengekstrak zip versi baru lalu menjalankan ulang bot.")
+    flag.write_text(str(update.effective_chat.id))
+    await reply(update, "🔄 Memeriksa pembaruan… Anda akan mendapat pesan bila ada versi baru yang terpasang "
+                        "(bot akan menyala ulang ±30 detik).")
+
+
+# ====================================================================== text input
+MENU_MAP = {
+    "📊 laporan": "laporan", "👛 saldo": "saldo", "📜 riwayat": "riwayat", "🎯 budget": "budget",
+    "📈 grafik": "grafik", "🔍 insight": "insight", "🏁 target": "target", "🤝 hutang": "hutang", "❓ bantuan": "bantuan",
+}
+
+
+@guard
+async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    text = update.effective_message.text.strip()
+
+    # tombol menu
+    key = MENU_MAP.get(text.lower())
+    if key:
+        ctx.args = []
+        return await {"laporan": cmd_laporan, "saldo": cmd_saldo, "riwayat": cmd_riwayat, "budget": cmd_budget,
+                      "grafik": cmd_grafik, "insight": cmd_insight, "target": cmd_target,
+                      "hutang": cmd_hutang, "bantuan": cmd_help}[key].__wrapped__(update, ctx)
+
+    # sedang menunggu input edit
+    awaiting = ctx.user_data.pop("await", None)
+    if awaiting:
+        return await handle_await(update, ctx, awaiting, text)
+
+    parsed = parse_message(db, uid, text)
+    if not parsed:
+        return await reply(update, "🤔 Saya tidak menemukan nominal. Contoh: <code>makan siang 25rb</code>\n"
+                                   "Atau kirim foto struk. Ketik /bantuan untuk panduan.")
+    for p in parsed:
+        tx_id = db.add_tx(uid, p.type, p.amount, category_id=p.category_id, account_id=p.account_id,
+                          to_account_id=p.to_account_id, date_=p.date,
+                          note=p.note + (" " + " ".join(f"#{t}" for t in p.tags) if p.tags else ""))
+        if len(parsed) == 1:
+            await after_save(update, uid, tx_id, low_conf=p.confidence < 0.4 and p.type != "transfer")
+    if len(parsed) > 1:
+        tot_e = sum(p.amount for p in parsed if p.type == "expense")
+        tot_i = sum(p.amount for p in parsed if p.type == "income")
+        lines = [f"✅ <b>{len(parsed)} transaksi tercatat</b>", ""]
+        for p in parsed:
+            sign = "+" if p.type == "income" else "−" if p.type == "expense" else "⇄"
+            lines.append(f"{p.category_icon} {esc(p.note)} {sign}{rupiah(p.amount)} · {esc(p.category_name)}")
+        lines.append(f"\nΣ keluar {rupiah(tot_e)} · masuk {rupiah(tot_i)}")
+        lines.append("Edit lewat /riwayat bila perlu.")
+        await reply(update, "\n".join(lines))
+
+
+async def handle_await(update: Update, ctx, awaiting: tuple, text: str):
+    uid = update.effective_user.id
+    kind, target, ident, field = awaiting  # kind: 'tx'|'pending'
+    if field == "amount":
+        val, _ = parse_amount(text)
+        if val is None:
+            v2 = re.sub(r"[^\d]", "", text)
+            val = float(v2) if v2 else None
+        if not val:
+            ctx.user_data["await"] = awaiting
+            return await reply(update, "Nominal tidak terbaca, coba lagi (cth: 125000 atau 125rb).")
+    elif field == "date":
+        val, _ = parse_date_text(text)
+        if not val:
+            ctx.user_data["await"] = awaiting
+            return await reply(update, "Format tanggal: 25/12/2026, 25 des, atau 'kemarin'.")
+    else:
+        val = text[:120]
+
+    if kind == "tx":
+        db.update_tx(ident, **{field: val})
+        await after_save(update, uid, ident)
+    else:
+        pend = ctx.user_data.get("pending", {}).get(ident)
+        if not pend:
+            return await reply(update, "Data struk sudah kedaluwarsa, kirim ulang fotonya ya.")
+        pend[field] = val
+        await show_pending(update, ctx, ident, new=True)
+
+
+# ====================================================================== OCR flow
+def choose_account(uid: int, r, caption: str) -> tuple[int | None, dict | None, str]:
+    """Tentukan dompet untuk bukti yang dibaca OCR.
+
+    Return (account_id, dompet_baru, alasan). dompet_baru = {"name","kind"} bila dompet perlu dibuat saat disimpan.
+    Urutan: @caption > pilihan yang pernah diingat untuk bank itu > dompet bernama sama > dompet baru (bila
+    jelas non-tunai) > tunai (struk bayar tunai) > dompet non-tunai (transfer/QRIS/invoice) > default."""
+    from .receipt_parser import EWALLETS
+
+    m = re.search(r"@([\w.-]+)", caption or "")
+    if m:
+        acc = db.account_by_name(uid, m.group(1))
+        if acc:
+            return acc["id"], None, "dari caption"
+    noncash = r.doc_type in ("transfer", "invoice") or r.pay_method == "noncash"
+    if r.bank:
+        acc = db.bank_account(uid, r.bank) or db.account_by_name(uid, r.bank)
+        if acc:
+            return acc["id"], None, f"terdeteksi {r.bank}"
+        if noncash:
+            kind = "ewallet" if r.bank in EWALLETS else "bank"
+            return None, {"name": r.bank, "kind": kind}, f"terdeteksi {r.bank}, dompet baru"
+    accs = db.accounts(uid)
+    if r.doc_type == "receipt" and r.pay_method == "cash":
+        cash = next((a for a in accs if a["kind"] == "cash"), None)
+        if cash:
+            return cash["id"], None, "dibayar tunai"
+    default = db.default_account(uid)
+    if noncash:
+        if default and default["kind"] != "cash":
+            return default["id"], None, "dompet non-tunai default"
+        other = next((a for a in accs if a["kind"] in ("bank", "ewallet")), None)
+        if other:
+            return other["id"], None, "dompet non-tunai"
+        return None, {"name": "Rekening Bank", "kind": "bank"}, "bank tidak terbaca, dompet baru"
+    return (default["id"] if default else None), None, "dompet default"
+
+
+@guard
+async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    if msg.photo:
+        file = await msg.photo[-1].get_file()
+        fname, mime = "photo.jpg", "image/jpeg"
+    else:
+        doc = msg.document
+        fname, mime = doc.file_name or "file", doc.mime_type or ""
+        if doc.file_size and doc.file_size > 20 * 1024 * 1024:
+            return await reply(update, "File terlalu besar (maks 20MB).")
+        file = await doc.get_file()
+    data = bytes(await file.download_as_bytearray())
+
+    # file mutasi CSV/XLSX
+    if fname.lower().endswith((".csv", ".xlsx", ".xlsm", ".txt")) and "pdf" not in mime:
+        return await handle_statement(update, ctx, data, fname)
+
+    if not (mime.startswith("image/") or fname.lower().endswith((".pdf", ".jpg", ".jpeg", ".png", ".webp"))
+            or mime == "application/pdf"):
+        return await reply(update, "Format belum didukung. Kirim foto/JPG/PNG/PDF struk, atau CSV/XLSX mutasi.")
+
+    status = await reply(update, "🔍 Membaca dokumen…")
+    await msg.chat.send_action("typing")
+    try:
+        ocr = await asyncio.to_thread(extract_text, data, fname, mime)
+    except Exception as e:  # noqa: BLE001
+        log.exception("OCR gagal")
+        return await status.edit_text(f"❌ Gagal membaca dokumen: {esc(str(e))[:200]}")
+
+    r = parse_receipt(ocr.text)
+    uid = update.effective_user.id
+    caption = (msg.caption or "").strip()
+
+    if not r.amount:
+        await status.edit_text(
+            "😕 Nominal tidak ditemukan pada gambar. Tips: foto lebih dekat, terang, dan tidak miring.\n"
+            "Atau ketik manual, cth: <code>belanja 85rb</code>", parse_mode=HTML)
+        return
+
+    # simpan file bukti
+    folder = config.RECEIPT_DIR / str(uid)
+    folder.mkdir(parents=True, exist_ok=True)
+    ext = ".pdf" if fname.lower().endswith(".pdf") or mime == "application/pdf" else ".jpg"
+    path = folder / f"{today():%Y%m%d}_{ocr.image_hash}{ext}"
+    path.write_bytes(data)
+
+    type_ = r.direction
+    search_text = " ".join([r.merchant, r.memo, caption, " ".join(n for n, _ in r.items[:8])])
+    if r.doc_type == "transfer" and type_ == "income":
+        cat, conf, _ = categorize(db, uid, search_text + " transfer masuk", "income")
+    else:
+        cat, conf, _ = categorize(db, uid, search_text, type_)
+
+    # tentukan dompet otomatis dari bank/e-wallet & cara bayar di dokumen
+    acc_id, new_acc, acc_reason = choose_account(uid, r, caption)
+
+    note = r.title
+    if r.memo:
+        note += f" — {r.memo}"
+    if caption:
+        note = re.sub(r"@[\w.-]+", "", caption).strip() or note
+
+    key = secrets.token_hex(4)
+    pend = {
+        "type": type_, "amount": r.amount, "date": r.date or today(), "note": note[:120],
+        "merchant": r.merchant, "category_id": cat["id"], "account_id": acc_id, "new_account": new_acc,
+        "acc_reason": acc_reason, "bank": r.bank,
+        "image_hash": ocr.image_hash, "ref_no": r.ref_no, "raw_text": ocr.text[:4000],
+        "receipt_path": str(path), "fee": r.fee, "items": r.items, "doc_type": r.doc_type,
+        "confidence": r.confidence, "ocr_conf": ocr.confidence, "notes": r.notes, "cat_conf": conf,
+        "amount_line": r.amount_line,
+    }
+    dup = db.find_duplicate(uid, r.amount, pend["date"], ocr.image_hash, r.ref_no or None)
+    if dup:
+        pend["dup"] = dup["id"]
+    ctx.user_data.setdefault("pending", {})[key] = pend
+    # batasi memori
+    if len(ctx.user_data["pending"]) > 20:
+        for k in list(ctx.user_data["pending"])[:-20]:
+            ctx.user_data["pending"].pop(k, None)
+    await status.delete()
+    await show_pending(update, ctx, key, new=True)
+
+
+def pending_text(uid: int, p: dict) -> str:
+    cat = db.category(p["category_id"]) if p.get("category_id") else None
+    acc = db.q1("SELECT name FROM accounts WHERE id=?", (p["account_id"],)) if p.get("account_id") else None
+    if p.get("new_account"):
+        acc_txt = f"{esc(p['new_account']['name'])} 🆕 <i>(dompet baru, dibuat saat disimpan)</i>"
+    else:
+        acc_txt = esc(acc["name"]) if acc else "-"
+        if p.get("acc_reason"):
+            acc_txt += f" <i>({esc(p['acc_reason'])})</i>"
+    doc = {"receipt": "🧾 Struk", "invoice": "📄 Invoice", "transfer": "🏦 Bukti transfer"}[p["doc_type"]]
+    jenis = "💸 Pengeluaran" if p["type"] == "expense" else "💰 Pemasukan"
+    conf = p["confidence"]
+    meter = "🟢 tinggi" if conf >= 0.8 else "🟡 sedang" if conf >= 0.55 else "🔴 rendah — mohon cek"
+    d = p["date"]
+    lines = [f"{doc} terbaca  ·  keyakinan {meter}", "",
+             f"Jenis   : {jenis}",
+             f"Nominal : <b>{rupiah(p['amount'])}</b>",
+             f"Tanggal : {d:%d/%m/%Y}",
+             f"Catatan : {esc(p['note'])}",
+             f"Kategori: {cat['icon'] + ' ' + esc(cat['name']) if cat else '-'}",
+             f"Dompet  : {acc_txt}"]
+    if p.get("ref_no"):
+        lines.append(f"No. ref : <code>{esc(p['ref_no'])}</code>")
+    if p.get("fee"):
+        lines.append(f"Biaya admin terdeteksi: {rupiah(p['fee'])} (akan dicatat terpisah)")
+    if p.get("items"):
+        lines += ["", "<b>Item terdeteksi:</b>"]
+        for n, v in p["items"][:12]:
+            lines.append(f"• {esc(n)} — {rupiah(v)}")
+        if len(p["items"]) > 12:
+            lines.append(f"… +{len(p['items']) - 12} item")
+    for n in p.get("notes", []):
+        lines.append(f"<i>ℹ️ {esc(n)}</i>")
+    if p.get("amount_line"):
+        lines.append(f"<i>Sumber nominal: “{esc(p['amount_line'][:50])}”</i>")
+    if p.get("dup"):
+        lines += ["", f"⚠️ <b>Kemungkinan duplikat</b> dengan transaksi #{p['dup']}. Tetap simpan?"]
+    return "\n".join(lines)
+
+
+def pending_kb(key: str) -> K:
+    return K([
+        [B("✅ Simpan", callback_data=f"ps:{key}"), B("❌ Batal", callback_data=f"pc:{key}")],
+        [B("💵 Nominal", callback_data=f"pe:{key}:amount"), B("📅 Tanggal", callback_data=f"pd:{key}"),
+         B("📝 Catatan", callback_data=f"pe:{key}:note")],
+        [B("🏷 Kategori", callback_data=f"pk:{key}"), B("👛 Dompet", callback_data=f"pa:{key}"),
+         B("🔄 Masuk/Keluar", callback_data=f"pf:{key}")],
+        [B("📃 Lihat teks OCR", callback_data=f"po:{key}")],
+    ])
+
+
+async def show_pending(update: Update, ctx, key: str, new=False):
+    uid = update.effective_user.id
+    p = ctx.user_data.get("pending", {}).get(key)
+    if not p:
+        return
+    text = pending_text(uid, p)
+    if new or not update.callback_query:
+        await reply(update, text, pending_kb(key))
+    else:
+        await update.callback_query.edit_message_text(text, parse_mode=HTML, reply_markup=pending_kb(key))
+
+
+async def handle_statement(update: Update, ctx, data: bytes, fname: str):
+    uid = update.effective_user.id
+    try:
+        rows = await asyncio.to_thread(parse_statement, db, uid, data, fname)
+    except Exception as e:  # noqa: BLE001
+        return await reply(update, f"❌ Gagal membaca file mutasi: {esc(str(e))[:300]}")
+    if not rows:
+        return await reply(update, "Tidak ada baris transaksi yang terbaca.")
+    key = secrets.token_hex(4)
+    ctx.user_data.setdefault("imports", {})[key] = {"rows": rows, "account_id": None}
+    acc_guess = None
+    for a in db.accounts(uid):
+        if a["name"].lower() in fname.lower():
+            acc_guess = a
+    ctx.user_data["imports"][key]["account_id"] = (acc_guess or db.default_account(uid))["id"]
+    await reply(update, import_text(uid, ctx.user_data["imports"][key]), import_kb(key))
+
+
+def import_text(uid, imp) -> str:
+    rows = imp["rows"]
+    acc = db.q1("SELECT name FROM accounts WHERE id=?", (imp["account_id"],))
+    exp = sum(r["amount"] for r in rows if r["type"] == "expense")
+    inc = sum(r["amount"] for r in rows if r["type"] == "income")
+    ds = sorted(r["date"] for r in rows)
+    lines = [f"📥 <b>Import mutasi</b>: {len(rows)} transaksi",
+             f"Periode {ds[0]:%d/%m/%Y} – {ds[-1]:%d/%m/%Y}",
+             f"Keluar {rupiah(exp)} · Masuk {rupiah(inc)}",
+             f"Ke dompet: <b>{esc(acc['name']) if acc else '-'}</b>", "", "<b>Contoh 8 baris pertama:</b>"]
+    for r in rows[:8]:
+        sign = "+" if r["type"] == "income" else "−"
+        lines.append(f"{r['date']:%d/%m} {sign}{rupiah(r['amount'])} · {esc(r['note'][:28])} → {esc(r['category_name'])}")
+    lines.append("\nTransaksi yang sama persis (tanggal+nominal+keterangan) akan dilewati.")
+    return "\n".join(lines)
+
+
+def import_kb(key):
+    return K([[B("✅ Import semua", callback_data=f"is:{key}"), B("👛 Ganti dompet", callback_data=f"ia:{key}")],
+              [B("❌ Batal", callback_data=f"ic:{key}")]])
+
+
+# ====================================================================== callbacks
+@guard
+async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    uid = update.effective_user.id
+    data = q.data or ""
+    parts = data.split(":")
+    act = parts[0]
+    await q.answer()
+
+    async def edit(text, kb=None):
+        try:
+            await q.edit_message_text(text, parse_mode=HTML, reply_markup=kb, disable_web_page_preview=True)
+        except Exception as e:  # pesan tidak berubah dll.
+            log.debug("edit gagal: %s", e)
+
+    if act == "noop":
+        return await q.edit_message_reply_markup(None)
+
+    # ---------- laporan periode
+    if act == "rp":
+        s, e, label = period_range(parts[1])
+        return await edit(reports.summary_text(db, uid, s, e, label), _period_kb("rp"))
+
+    # ---------- riwayat
+    if act == "hp":
+        return await send_history(update, uid, int(parts[1]), search=parts[2] or None, edit=True)
+    if act == "tv":
+        t = db.get_tx(int(parts[1]), uid)
+        if not t:
+            return await q.message.reply_text("Transaksi tidak ditemukan.")
+        return await q.message.reply_text(tx_card(t), parse_mode=HTML, reply_markup=tx_kb(t["id"], t["type"]))
+
+    # ---------- transaksi tersimpan
+    if act in ("tc", "ta", "tf", "td", "te", "tx", "tX", "tcs", "tas", "tds"):
+        tx_id = int(parts[1])
+        t = db.get_tx(tx_id, uid)
+        if not t:
+            return await edit("Transaksi sudah tidak ada.")
+        if act == "tc":
+            return await edit(tx_card(t) + "\n\nPilih kategori:", cat_kb(uid, t["type"], f"tcs:{tx_id}"))
+        if act == "tcs":
+            cat_id = int(parts[2])
+            db.update_tx(tx_id, category_id=cat_id)
+            learn_from(db, uid, t["note"], t["merchant"], cat_id)
+            t = db.get_tx(tx_id, uid)
+            return await edit(tx_card(t) + "\n\n🧠 Tersimpan & diingat untuk transaksi serupa.", tx_kb(tx_id, t["type"]))
+        if act == "ta":
+            return await edit(tx_card(t) + "\n\nPilih dompet:", acc_kb(uid, f"tas:{tx_id}"))
+        if act == "tas":
+            db.update_tx(tx_id, account_id=int(parts[2]))
+            t = db.get_tx(tx_id, uid)
+            return await edit(tx_card(t), tx_kb(tx_id, t["type"]))
+        if act == "tf":
+            new_type = "income" if t["type"] == "expense" else "expense"
+            cat, _, _ = categorize(db, uid, t["note"] + " " + (t["merchant"] or ""), new_type)
+            db.update_tx(tx_id, type=new_type, category_id=cat["id"])
+            t = db.get_tx(tx_id, uid)
+            return await edit(tx_card(t), tx_kb(tx_id, t["type"]))
+        if act == "td":
+            return await edit(tx_card(t) + "\n\nPilih tanggal:", date_kb(f"tds:{tx_id}"))
+        if act == "tds":
+            if parts[2] == "ketik":
+                ctx.user_data["await"] = ("tx", None, tx_id, "date")
+                return await q.message.reply_text("Ketik tanggal (cth: 25/12/2026 atau 25 des):")
+            db.update_tx(tx_id, date=parts[2])
+            t = db.get_tx(tx_id, uid)
+            return await edit(tx_card(t), tx_kb(tx_id, t["type"]))
+        if act == "te":
+            field = parts[2]
+            ctx.user_data["await"] = ("tx", None, tx_id, field)
+            label = "nominal baru (cth: 125rb)" if field == "amount" else "catatan baru"
+            return await q.message.reply_text(f"Ketik {label}:")
+        if act == "tx":
+            return await edit(tx_card(t) + "\n\nYakin hapus?",
+                              K([[B("🗑 Ya, hapus", callback_data=f"tX:{tx_id}"),
+                                  B("Batal", callback_data=f"tv0:{tx_id}")]]))
+        if act == "tX":
+            db.delete_tx(tx_id, uid)
+            return await edit(f"🗑 Transaksi #{tx_id} dihapus.")
+    if act == "tv0":
+        t = db.get_tx(int(parts[1]), uid)
+        return await edit(tx_card(t), tx_kb(t["id"], t["type"])) if t else None
+
+    # ---------- pending OCR
+    if act in ("ps", "pc", "pe", "pd", "pds", "pk", "pks", "pa", "pas", "pf", "po"):
+        key = parts[1]
+        pend = ctx.user_data.get("pending", {}).get(key)
+        if not pend:
+            return await edit("⌛ Data sudah kedaluwarsa / sudah diproses. Kirim ulang dokumennya.")
+        if act == "pc":
+            ctx.user_data["pending"].pop(key, None)
+            return await edit("❌ Dibatalkan.")
+        if act == "po":
+            raw = pend.get("raw_text", "")[:3500]
+            return await q.message.reply_text(f"<b>Teks OCR:</b>\n<pre>{esc(raw)}</pre>", parse_mode=HTML)
+        if act == "pf":
+            pend["type"] = "income" if pend["type"] == "expense" else "expense"
+            cat, _, _ = categorize(db, uid, pend["note"] + " " + pend["merchant"], pend["type"])
+            pend["category_id"] = cat["id"]
+            return await show_pending(update, ctx, key)
+        if act == "pk":
+            return await edit(pending_text(uid, pend) + "\n\nPilih kategori:", cat_kb(uid, pend["type"], f"pks:{key}"))
+        if act == "pks":
+            pend["category_id"] = int(parts[2])
+            pend["cat_learn"] = True
+            return await show_pending(update, ctx, key)
+        if act == "pa":
+            return await edit(pending_text(uid, pend) + "\n\nPilih dompet:", acc_kb(uid, f"pas:{key}"))
+        if act == "pas":
+            pend["account_id"] = int(parts[2])
+            pend["new_account"] = None
+            if pend.get("bank"):
+                db.remember_bank_account(uid, pend["bank"], pend["account_id"])
+                pend["acc_reason"] = f"diingat untuk bukti {pend['bank']}"
+            else:
+                pend["acc_reason"] = "dipilih"
+            return await show_pending(update, ctx, key)
+        if act == "pd":
+            return await edit(pending_text(uid, pend) + "\n\nPilih tanggal:", date_kb(f"pds:{key}"))
+        if act == "pds":
+            if parts[2] == "ketik":
+                ctx.user_data["await"] = ("pending", None, key, "date")
+                return await q.message.reply_text("Ketik tanggal (cth: 25/12/2026):")
+            pend["date"] = date.fromisoformat(parts[2])
+            return await show_pending(update, ctx, key)
+        if act == "pe":
+            ctx.user_data["await"] = ("pending", None, key, parts[2])
+            return await q.message.reply_text("Ketik nominal yang benar:" if parts[2] == "amount" else "Ketik catatan:")
+        if act == "ps":
+            ctx.user_data["pending"].pop(key, None)
+            created = ""
+            if pend.get("new_account") and not pend.get("account_id"):
+                na = pend["new_account"]
+                existing = db.account_by_name(uid, na["name"])
+                pend["account_id"] = existing["id"] if existing else db.add_account(uid, na["name"], na["kind"], 0)
+                if not existing:
+                    created = (f"\n\n🆕 Dompet <b>{esc(na['name'])}</b> dibuat otomatis (saldo awal Rp0). "
+                               f"Samakan saldonya dengan aplikasi bank: <code>/dompet koreksi {esc(na['name'].replace(' ', '_'))} "
+                               f"SALDO</code>")
+            tx_id = db.add_tx(uid, pend["type"], pend["amount"], category_id=pend["category_id"],
+                              account_id=pend["account_id"], date_=pend["date"], note=pend["note"],
+                              merchant=pend["merchant"], source="ocr", receipt_path=pend["receipt_path"],
+                              image_hash=pend["image_hash"], ref_no=pend["ref_no"] or None,
+                              raw_text=pend["raw_text"])
+            if pend.get("cat_learn") or pend.get("cat_conf", 0) < 0.6:
+                learn_from(db, uid, pend["note"], pend["merchant"], pend["category_id"])
+            extra = ""
+            if pend.get("fee") and pend["type"] == "expense":
+                fee_cat = db.category_by_name(uid, "Biaya Admin", "expense")
+                db.add_tx(uid, "expense", pend["fee"], category_id=fee_cat["id"] if fee_cat else None,
+                          account_id=pend["account_id"], date_=pend["date"], note=f"Biaya admin {pend['note'][:40]}",
+                          source="ocr")
+                extra = f"\n➕ Biaya admin {rupiah(pend['fee'])} ikut dicatat."
+            t = db.get_tx(tx_id, uid)
+            text = tx_card(t) + extra + created
+            if t["type"] == "expense":
+                alert = reports.budget_alert(db, uid, t["category_id"], date.fromisoformat(t["date"]))
+                if alert:
+                    text += "\n\n" + alert
+            if t["account_id"]:
+                text += f"\n\n👛 Saldo {esc(t['acc_name'])}: {rupiah(db.balance(t['account_id']))}"
+            return await edit(text, tx_kb(tx_id, t["type"]))
+
+    # ---------- import mutasi
+    if act in ("is", "ia", "ias", "ic"):
+        key = parts[1]
+        imp = ctx.user_data.get("imports", {}).get(key)
+        if not imp:
+            return await edit("⌛ Data import kedaluwarsa. Kirim ulang filenya.")
+        if act == "ic":
+            ctx.user_data["imports"].pop(key, None)
+            return await edit("❌ Import dibatalkan.")
+        if act == "ia":
+            return await edit(import_text(uid, imp) + "\n\nPilih dompet:", acc_kb(uid, f"ias:{key}"))
+        if act == "ias":
+            imp["account_id"] = int(parts[2])
+            return await edit(import_text(uid, imp), import_kb(key))
+        if act == "is":
+            ctx.user_data["imports"].pop(key, None)
+            added = skipped = 0
+            for r in imp["rows"]:
+                exists = db.q1("SELECT id FROM transactions WHERE user_id=? AND date=? AND amount=? AND note=?",
+                               (uid, r["date"].isoformat(), r["amount"], r["note"]))
+                if exists:
+                    skipped += 1
+                    continue
+                db.add_tx(uid, r["type"], r["amount"], category_id=r["category_id"], account_id=imp["account_id"],
+                          date_=r["date"], note=r["note"], source="import")
+                added += 1
+            return await edit(f"✅ Import selesai: {added} ditambahkan, {skipped} dilewati (duplikat).\n"
+                              "Cek /laporan atau koreksi saldo dengan /dompet koreksi.")
+
+
+# ====================================================================== jobs
+async def job_recurring(ctx: ContextTypes.DEFAULT_TYPE):
+    t = today()
+    for r in db.due_recurring(t):
+        d = date.fromisoformat(r["next_date"])
+        while d <= t:
+            tx_id = db.add_tx(r["user_id"], r["type"], r["amount"], category_id=r["category_id"],
+                              account_id=r["account_id"], date_=d, note=r["note"], source="recurring")
+            u = db.user(r["user_id"])
+            if u and u["chat_id"]:
+                try:
+                    await ctx.bot.send_message(u["chat_id"], "🔁 Transaksi rutin dicatat otomatis:\n\n" +
+                                               tx_card(db.get_tx(tx_id)), parse_mode=HTML,
+                                               reply_markup=tx_kb(tx_id, r["type"]))
+                except Exception as e:  # noqa: BLE001
+                    log.warning("kirim rutin gagal: %s", e)
+            d = next_occurrence(d, r["freq"])
+        db.advance_recurring(r["id"], d)
+
+
+async def job_daily(ctx: ContextTypes.DEFAULT_TYPE):
+    t = today()
+    for u in db.all_users():
+        if not u["reminder_on"] or not u["chat_id"]:
+            continue
+        uid = u["id"]
+        tot = db.totals(uid, t, t)
+        lines = [f"🌙 <b>Rekap hari ini ({t:%d/%m})</b>"]
+        if tot["count"] == 0:
+            lines.append("Belum ada transaksi tercatat hari ini. Ada pengeluaran yang terlewat? ✍️")
+        else:
+            lines.append(f"💸 Keluar {rupiah(tot['expense'])} · 💰 Masuk {rupiah(tot['income'])} · {tot['count']} transaksi")
+        budget = next((b for b in db.budgets(uid) if b["category_id"] is None), None)
+        if budget:
+            s, e = (t.replace(day=1), t)
+            spent = db.spent(uid, s, e)
+            lines.append(f"🎯 Budget bulan ini: {rupiah(spent)} / {rupiah(budget['amount'])} "
+                         f"({spent / budget['amount'] * 100:.0f}%)")
+        due = db.debts_due(uid, t + timedelta(days=3))
+        for d in due:
+            word = "bayar ke" if d["kind"] == "hutang" else "tagih ke"
+            lines.append(f"⏰ Jatuh tempo {date.fromisoformat(d['due']):%d/%m}: {word} {esc(d['person'])} "
+                         f"{rupiah(d['amount'] - d['paid'])}")
+        try:
+            await ctx.bot.send_message(u["chat_id"], "\n".join(lines), parse_mode=HTML)
+        except Exception as e:  # noqa: BLE001
+            log.warning("reminder gagal: %s", e)
+
+
+async def job_monthly(ctx: ContextTypes.DEFAULT_TYPE):
+    t = today()
+    if t.day != 1:
+        return
+    for u in db.all_users():
+        if not u["chat_id"]:
+            continue
+        s, e, label = period_range("bulanlalu", t)
+        try:
+            await ctx.bot.send_message(u["chat_id"], "📅 <b>Laporan bulan lalu</b>\n\n" +
+                                       reports.summary_text(db, u["id"], s, e, label), parse_mode=HTML)
+            img = reports.chart_category(db, u["id"], s, e, label)
+            if img:
+                await ctx.bot.send_photo(u["chat_id"], img)
+        except Exception as e:  # noqa: BLE001
+            log.warning("laporan bulanan gagal: %s", e)

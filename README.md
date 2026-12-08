@@ -1,0 +1,179 @@
+# 💰 Asisten Keuangan Pribadi — Bot Telegram
+
+Bot pencatat dan analis keuangan yang **100% gratis, offline, dan tanpa LLM/AI berbayar**.
+Pembacaan dokumen memakai **Tesseract OCR** + **OpenCV**, sedangkan kategorisasi dan analisis
+memakai aturan, kamus kata kunci, statistik, serta *pembelajaran dari koreksi Anda*.
+
+---
+
+## ✨ Fitur
+
+| Area | Fitur |
+|---|---|
+| **Input manual** | Bahasa sehari-hari: `makan siang 25rb`, `+5jt gaji @bca`, `kopi 18.000 kemarin #kantor`, `tf 1jt bca ke dana`. Bisa banyak baris sekaligus. Satuan `rb/k/jt/juta`, tanggal `kemarin`, `3/12`, `5 des`. |
+| **Input otomatis (OCR)** | Kirim **foto struk**, **screenshot bukti transfer** (BCA, Mandiri/Livin', BRImo, BNI, BSI, Jago, SeaBank, DANA, OVO, GoPay, ShopeePay, dll.), atau **PDF invoice** (digital maupun hasil scan). Bot membaca **total, tanggal, merchant/penerima/pengirim, bank, no. referensi, biaya admin, berita transfer, dan daftar item**. |
+| **Dompet otomatis** | Bukti m-BCA/myBCA, Livin', BRImo, wondr, BSI, Jago, SeaBank, DANA, GoPay, OVO, dll. langsung masuk ke dompet bank/e-wallet yang sesuai. Dompet dibuat otomatis bila belum ada; bukti transfer/QRIS/invoice tidak pernah jatuh ke Tunai; struk dikenali cara bayarnya (TUNAI → Tunai, DEBIT BCA/QRIS → dompet terkait); pilihan dompet Anda per bank diingat. |
+| **Validasi cerdas** | Total dicek silang terhadap *tunai − kembalian*, *subtotal/harga jual*, dan *jumlah item*. Jika OCR salah baca (mis. 90.900 terbaca 99.900), nominal **dikoreksi otomatis** dan alasannya ditampilkan. Ada indikator keyakinan 🟢🟡🔴. |
+| **Anti-duplikat** | Hash gambar perseptual + no. referensi + nominal/tanggal, sehingga struk yang dikirim dua kali langsung terdeteksi. |
+| **Import mutasi** | Kirim file **CSV/XLSX mutasi rekening/e-wallet**. Kolom terdeteksi otomatis (termasuk format BCA DB/CR), keterangan bank dibersihkan, lalu dikategorikan. Baris duplikat dilewati. |
+| **Kategori pintar** | 350+ kata kunci Indonesia (Indomaret, Gojek, PLN, BPJS, Shopee, …). Saat Anda mengoreksi kategori, bot **mengingat polanya** untuk transaksi berikutnya. |
+| **Multi dompet** | Tunai, rekening bank, e-wallet, kartu kredit; transfer antar dompet; koreksi saldo agar sama dengan aplikasi bank. |
+| **Budget** | Per kategori dan total bulanan, dengan progress bar, batas aman per hari, proyeksi akhir bulan, serta **peringatan otomatis** di 80% dan 100%. |
+| **Laporan & grafik** | Ringkasan harian/mingguan/bulanan/tahunan, donut kategori, grafik harian + kumulatif vs budget, tren 6 bulan. |
+| **Insight otomatis** | Perbandingan dengan bulan lalu (periode setara), kategori yang naik, hari paling boros, kebocoran transaksi kecil, proyeksi, dan cek aturan **50/30/20**. |
+| **Target tabungan** | Progress dan kebutuhan setoran per bulan menuju tenggat. |
+| **Hutang & piutang** | Jatuh tempo, pelunasan sebagian, pengingat H-3. |
+| **Transaksi rutin** | Gaji, sewa, cicilan, langganan dicatat otomatis (harian/mingguan/bulanan/tahunan), termasuk yang tertunda saat bot mati. |
+| **Pengingat & laporan otomatis** | Rekap harian (default 21:00) dan laporan bulanan tiap tanggal 1. |
+| **Dashboard web** | Buka `http://localhost:8080` di browser: kartu saldo & ringkasan, grafik kategori, **perbandingan per kategori vs periode sebelumnya**, **tren per kategori (pilih hingga 3)**, harian, akumulasi vs budget, tren 12 bulan, progress budget, dompet, insight, target, hutang, transaksi rutin, serta tabel transaksi yang bisa dicari/difilter dengan tombol 🧾 untuk melihat foto struk. Mendukung mode gelap dan HP. |
+| **Export & backup** | Excel dengan sheet **Dashboard** modern (kartu ringkasan, grafik Excel asli, budget, dompet, target, insight; siap cetak landscape) + sheet Transaksi/Ringkasan dengan rumus hidup, CSV, PDF dari dashboard web, dan backup file database. |
+| **Keamanan** | Whitelist ID Telegram; semua data tersimpan di komputer/server Anda sendiri (SQLite). |
+
+---
+
+## 🚀 Cara Memasang
+
+### 1. Buat bot Telegram
+1. Buka **@BotFather** di Telegram, kirim `/newbot`, lalu ikuti langkahnya. Salin **token** yang diberikan.
+2. Buka **@userinfobot** untuk mengetahui **ID Telegram** Anda (angka).
+3. Salin `.env.example` menjadi `.env`, lalu isi:
+   ```
+   TELEGRAM_BOT_TOKEN=token_dari_botfather
+   ALLOWED_USER_IDS=123456789          # ID Anda; pisahkan dengan koma bila lebih dari satu (mis. pasangan)
+   ```
+
+### 2a. Jalankan dengan Docker (paling mudah, disarankan untuk server)
+```bash
+docker compose up -d --build
+docker compose logs -f        # lihat log
+```
+
+### 2b. Windows (tanpa Docker)
+1. Pasang **Python 3.10+** dari python.org dan centang *Add to PATH*.
+2. Pasang **Tesseract**: https://github.com/UB-Mannheim/tesseract/wiki. Saat instalasi, centang bahasa **Indonesian**.
+3. Klik dua kali `run.bat`.
+
+### 2c. Linux / macOS / VPS
+```bash
+sudo apt install tesseract-ocr tesseract-ocr-ind   # Ubuntu/Debian
+# macOS: brew install tesseract tesseract-lang
+chmod +x run.sh && ./run.sh
+```
+
+### 2c-VPS. VPS (Ubuntu/Debian) — satu perintah, lengkap dengan auto-update
+Lihat **[PANDUAN_VPS.md](PANDUAN_VPS.md)**. Ringkasnya, di dalam folder aplikasi di VPS:
+```bash
+sudo bash setup_vps.sh
+```
+Skrip memasang semuanya (swap, Tesseract, Python, layanan systemd, backup harian 02:30) dan
+**auto-update** tiap 15 menit / perintah `/update` — dari zip yang diunggah ke `/opt/finance-bot-updates/`
+atau dari repository GitHub — dengan backup dan **rollback otomatis** bila versi baru gagal.
+Kelola dengan perintah `financebot` (`status`, `log`, `restart`, `backup`, `cek-update`, `rollback`, `repo`).
+
+### 2d. Windows: otomatis menyala saat komputer start & berjalan di background
+1. Jalankan `run.bat` sekali sampai bot berjalan normal (agar library terpasang), lalu **tutup jendelanya**.
+2. Klik dua kali **`pasang_autostart.bat`** dan pilih **Y** untuk langsung menjalankan bot di background.
+3. Selesai. Mulai sekarang bot menyala otomatis tanpa jendela setiap Windows dinyalakan.
+
+| File | Fungsi |
+|---|---|
+| `pasang_autostart.bat` | Mendaftarkan autostart (sekali saja) |
+| `jalankan_background.vbs` | Menjalankan bot di background secara manual |
+| `hentikan_bot.bat` | Mematikan bot yang berjalan di background (mis. sebelum update) |
+| `hapus_autostart.bat` | Membatalkan autostart |
+| `data\bot.log` | Catatan aktivitas/error bot (karena tidak ada jendela) |
+
+Bot otomatis mencoba menyambung ulang bila internet belum siap saat komputer baru menyala, dan menolak berjalan dua kali sekaligus.
+Jika ingin memakai `run.bat` (dengan jendela) lagi, matikan dulu bot background dengan `hentikan_bot.bat`.
+
+> Bot hanya aktif selama programnya berjalan. Agar menyala 24 jam, jalankan di PC yang selalu hidup, Raspberry Pi, atau VPS (termasuk paket VPS gratis dari beberapa penyedia cloud).
+
+---
+
+## 📖 Cara Pakai Singkat
+
+```
+makan siang 25rb
+kopi 18rb @gopay kemarin #kantor
++7,5jt gaji @bca
+tf 500rb bca ke dana
+whiskas 60rb /hewan               ← paksa kategori
+```
+📸 Kirim foto struk → periksa hasil bacaan → **✅ Simpan** (atau koreksi nominal, tanggal, kategori, dan dompet lewat tombol).
+💡 Tambahkan caption `@bca` pada foto untuk langsung memilih dompet.
+
+| Perintah | Fungsi |
+|---|---|
+| `/laporan [hari\|minggu\|bulan\|bulanlalu\|tahun\|12/2026]` | Ringkasan |
+| `/grafik`, `/insight` | Grafik & analisis |
+| `/saldo`, `/dompet tambah BCA bank 2jt`, `/dompet koreksi BCA 1.750.000` | Dompet |
+| `/budget makan 1,5jt`, `/budget total 6jt` | Budget bulanan |
+| `/target tambah Laptop 12jt 31/12/2027`, `/target isi 1 500rb` | Target tabungan |
+| `/hutang Budi 500rb tgl 30/12`, `/piutang Andi 200rb`, `/bayar 1 100rb` | Hutang/piutang |
+| `/rutin tambah bulanan 25 1,5jt sewa kos @bca` | Transaksi rutin |
+| `/riwayat`, `/cari kopi`, `/hapus 12`, `/undo` | Kelola transaksi |
+| `/kategori tambah Hewan pengeluaran 🐱`, `/kategori kata Hewan whiskas,pasir` | Kategori |
+| `/export bulan`, `/csv`, `/backup` | Export & backup |
+| `/pengingat off` | Matikan rekap harian |
+| `/dashboard` | Alamat dashboard web |
+| `/versi` · `/update` | Versi aplikasi · cek pembaruan (VPS) |
+
+---
+
+## 🖥 Dashboard Web
+
+Dashboard ikut menyala otomatis bersama bot (di Windows, `run.bat` juga membukakan browsernya).
+
+- **Di komputer yang menjalankan bot:** buka **http://localhost:8080**
+- **Dari HP/laptop lain di WiFi yang sama:** di file `.env` isi
+  ```
+  WEB_HOST=0.0.0.0
+  WEB_PIN=123456        # ganti dengan PIN rahasia Anda
+  ```
+  jalankan ulang bot, lalu ketik `/dashboard` di Telegram untuk mendapatkan alamatnya (mis. `http://192.168.1.5:8080`).
+  Saat pertama kali membuka dashboard dari HP, Windows mungkin menanyakan izin firewall. Pilih **Allow** untuk *Private network*.
+- Ganti port dengan `WEB_PORT`, atau matikan dashboard dengan `WEB_ENABLED=0`.
+- Tanpa `WEB_PIN`, dashboard sengaja hanya bisa dibuka dari komputer itu sendiri.
+
+Data selalu sinkron dengan Telegram (diperbarui otomatis tiap menit atau dengan tombol ⟳). Tombol **⬇ Excel** mengunduh laporan periode yang sedang dilihat (lengkap dengan sheet Dashboard), dan **🖨 PDF** menyimpan tampilan dashboard sebagai PDF (pilih *Save as PDF / Simpan sebagai PDF* di jendela cetak).
+Ingin mencoba dengan data contoh? Jalankan `python -m tests.demo_data data/demo.db`, lalu set `DB_PATH=data/demo.db`.
+
+## 🗂 Struktur Proyek
+```
+bot/
+  main.py            titik masuk, registrasi handler & jadwal
+  handlers.py        semua interaksi Telegram (perintah, tombol, OCR flow, import)
+  ocr.py             preprocessing gambar (deskew, denoise, dark-mode) + Tesseract + PDF
+  receipt_parser.py  ekstraksi total/tanggal/merchant/bank/ref + validasi silang
+  text_parser.py     parser input bahasa sehari-hari
+  categorizer.py     kategori berbasis kata kunci + pola hasil belajar
+  reports.py         laporan, insight, grafik
+  exporter.py        Excel/CSV, import mutasi
+  xlsx_dashboard.py  sheet Dashboard modern di file Excel
+  db.py              skema & query SQLite
+  web.py             server & API dashboard web (tanpa library tambahan)
+  static/            halaman dashboard + Chart.js (offline)
+tests/
+  test_parsers.py    unit test parser
+  test_ocr.py        test OCR dengan contoh dokumen nyata
+  test_web.py        test dashboard (API, PIN, file bukti)
+  demo_data.py       pengisi database contoh untuk mencoba dashboard
+  simulate.py        simulasi end-to-end dengan server Telegram palsu (tanpa internet)
+  samples/           contoh struk, bukti transfer, invoice, mutasi
+```
+
+## 🧪 Pengujian
+```bash
+pip install pytest
+python -m pytest -q          # unit test + OCR
+python -m tests.simulate     # simulasi lengkap seluruh alur bot
+```
+
+## 💡 Tips Akurasi OCR
+- Foto lurus dari atas, terang, dan tanpa bayangan; struk mengisi sebagian besar frame.
+- Untuk bukti transfer, kirim **screenshot** (bukan foto layar) karena hasilnya hampir selalu akurat.
+- Jika ada yang salah baca, koreksi lewat tombol. Koreksi kategori akan diingat.
+- Tombol **📃 Lihat teks OCR** menampilkan apa yang dibaca mesin.
+
+## 🔒 Privasi
+Seluruh data (database `data/finance.db` dan foto bukti di `data/receipts/`) hanya tersimpan di perangkat atau server tempat bot dijalankan. Tidak ada layanan pihak ketiga selain API Telegram. Backup folder `data/` secara berkala.
