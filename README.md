@@ -246,3 +246,22 @@ python -m tests.simulate     # simulasi lengkap seluruh alur bot
 
 ## 🔒 Privasi
 Seluruh data (database `data/finance.db` dan foto bukti di `data/receipts/`) hanya tersimpan di perangkat atau server tempat bot dijalankan. Tidak ada layanan pihak ketiga selain API Telegram. Backup folder `data/` secara berkala.
+
+## Pindah VPS (mulai dengan buku kosong)
+
+Yang dibawa hanya pengaturan: token semua bot, ID Telegram, passcode, pemilik dana, domain, dan repo update.
+Transaksi tidak ikut; data lama tetap tersimpan di VPS lama.
+
+1. Arahkan record A domain (dan subdomain bot tambahan) ke IP VPS baru. Bila VPS-nya NAT, tambahkan juga domain di panel VPS baru.
+2. Di **VPS lama**: `sudo financebot cek-update`, tunggu 2 menit, lalu
+   `sudo financebot pindah-ekspor IP-VPS-BARU PORT-SSH` (masukkan password VPS baru, jawab `y` untuk mematikan bot lama).
+3. Di **VPS baru**:
+   ```
+   apt-get update && apt-get install -y git
+   git clone https://github.com/cpnj2107/finance-bot /root/finance-bot
+   bash /root/finance-bot/scripts/pindah.sh impor
+   ```
+4. Kirim `/start` ke setiap bot, dan `/gmail` lagi bila memakai integrasi Gmail.
+
+Ada masalah? Kembalikan bot di VPS lama dengan `sudo financebot pindah-batal`, setelah bot di VPS baru dimatikan.
+

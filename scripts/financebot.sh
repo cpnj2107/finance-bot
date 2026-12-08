@@ -286,6 +286,11 @@ EOF
     bash "$APP_DIR/scripts/setup_web.sh" --rebuild || true
     echo "Bot '$name' dimatikan; data tersimpan di $INST_ROOT/.arsip/"
     ;;
+  pindah-ekspor|pindah-impor|pindah-batal)
+    need_root "$1"
+    sub="${1#pindah-}"; shift
+    bash "$APP_DIR/scripts/pindah.sh" "$sub" "$@"
+    ;;
   dashboard|app)
     pick "${2:-}"
     url="$(get_env "$T_ENV" WEB_PUBLIC_URL)"
@@ -317,6 +322,8 @@ Finance Bot — perintah   ([NAMA] = bot tambahan; tanpa NAMA = bot utama)
   sudo financebot rollback          kembali ke versi sebelum update terakhir
   sudo financebot repo URL          aktifkan auto-update dari repository Git (GitHub)
   sudo financebot update DIR        pasang versi baru dari folder DIR
+  sudo financebot pindah-ekspor IP PORT   pindah VPS: kirim pengaturan (tanpa transaksi) ke VPS baru
+  sudo financebot pindah-batal      batalkan pindah: nyalakan lagi bot di VPS ini
 EOF
     ;;
 esac
