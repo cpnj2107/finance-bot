@@ -180,6 +180,9 @@ DEFAULT_ACCOUNTS = [("Tunai", "cash")]
 class DB:
     def __init__(self, path: Path | str | None = None):
         self.path = str(path or config.DB_PATH)
+        from .tgbackup import apply_pending
+
+        apply_pending(self.path)
         self.conn = sqlite3.connect(self.path, check_same_thread=False, detect_types=0)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()

@@ -14,6 +14,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Mes
 
 from . import config
 from . import handlers as h
+from . import inbox_bot as ib
 from . import webcmds
 
 # Saat berjalan di background (pythonw) tidak ada konsol: arahkan output ke devnull agar tidak error
@@ -51,7 +52,8 @@ COMMANDS = [
     ("undo", "Batalkan transaksi terakhir", h.cmd_undo),
     ("export", "Export Excel", h.cmd_export),
     ("csv", "Export CSV", h.cmd_csv),
-    ("backup", "Backup database", h.cmd_backup),
+    ("backup", "Kirim backup database sekarang", ib.cmd_backup),
+    ("gmail", "Sambungkan Gmail (email transaksi otomatis)", ib.cmd_gmail),
     ("pengingat", "Pengingat harian on/off", h.cmd_pengingat),
     ("dashboard", "Link aplikasi web", webcmds.cmd_dashboard),
     ("keluarweb", "Keluar dari aplikasi web di semua perangkat", webcmds.cmd_keluarweb),
@@ -94,7 +96,11 @@ def build_app(request=None) -> Application:
         app.add_handler(CommandHandler(cmd, fn))
     for cmd, fn in ALIASES.items():
         app.add_handler(CommandHandler(cmd, fn))
+    app.add_handler(CallbackQueryHandler(ib.on_inbox_cb, pattern=r"^ibx:"))
+    app.add_handler(CallbackQueryHandler(ib.on_restore_cb, pattern=r"^rst:"))
     app.add_handler(CallbackQueryHandler(h.on_callback))
+    app.add_handler(MessageHandler(filters.Document.FileExtension("gz") | filters.Document.FileExtension("db"),
+                                   ib.on_backup_file))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, h.on_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, h.on_text))
     app.add_error_handler(on_error)
@@ -103,6 +109,10 @@ def build_app(request=None) -> Application:
     jq = app.job_queue
     jq.run_daily(h.job_recurring, time(0, 5, tzinfo=tz), name="recurring")
     jq.run_daily(h.job_monthly, time(8, 0, tzinfo=tz), name="monthly")
+    if config.BACKUP_TELEGRAM:
+        from .tgbackup import job_backup
+        bh, bm = (int(x) for x in config.BACKUP_TELEGRAM_TIME.split(":"))
+        jq.run_daily(job_backup, time(bh, bm, tzinfo=tz), name="tg_backup")
     if config.DAILY_REMINDER:
         hh, mm = (int(x) for x in config.DAILY_REMINDER.split(":"))
         jq.run_daily(h.job_daily, time(hh, mm, tzinfo=tz), name="daily")

@@ -22,6 +22,23 @@ for _x in os.getenv("ALLOWED_USER_IDS", "").replace(" ", "").split(","):
         ALLOWED_USER_ID_LIST.append(int(_x))
 ALLOWED_USER_IDS = set(ALLOWED_USER_ID_LIST)
 # Buku bersama: semua ID di ALLOWED_USER_IDS mencatat ke buku milik ID pertama (lihat bot/book.py)
+# Pemilik dana: transfer/top-up ke nama atau nomor ini = PINDAH DANA (bukan pengeluaran).
+# Format: OWN_PEOPLE=Nama Lengkap:08123456789,08xxx;Nama Kedua:08yyy   (isi lewat: sudo financebot pemilik)
+OWN_PEOPLE: list[tuple[str, list[str]]] = []
+for _entry in os.getenv("OWN_PEOPLE", "").split(";"):
+    if not _entry.strip():
+        continue
+    _name, _, _phones = _entry.partition(":")
+    _cores = []
+    for _p in _phones.split(","):
+        _d = re.sub(r"\D", "", _p)
+        _d = _d[2:] if _d.startswith("62") else _d.lstrip("0")
+        if len(_d) >= 8:
+            _cores.append(_d)
+    OWN_PEOPLE.append((re.sub(r"\s+", " ", _name).strip().upper(), _cores))
+# Backup harian database ke Telegram admin bot (ID pertama di ALLOWED_USER_IDS)
+BACKUP_TELEGRAM = os.getenv("BACKUP_TELEGRAM", "1").strip().lower() not in ("0", "false", "no", "off")
+BACKUP_TELEGRAM_TIME = os.getenv("BACKUP_TELEGRAM_TIME", "03:00").strip() or "03:00"
 SHARED_BOOK = os.getenv("SHARED_BOOK", "1").strip().lower() not in ("0", "false", "no", "off")
 DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "data" / "finance.db"))
 RECEIPT_DIR = Path(os.getenv("RECEIPT_DIR", BASE_DIR / "data" / "receipts"))

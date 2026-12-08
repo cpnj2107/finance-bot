@@ -249,6 +249,22 @@
         </div>
       </div>
       <div class="card">
+        <h2>Sambungkan Gmail</h2>
+        <p class="hint">Email transaksi dari bank, e-wallet, Grab/Gojek, Tokopedia, dll. muncul di Telegram sebagai kartu
+          <b>✅ Simpan / ❌ Abaikan</b>. Top-up e-wallet & transfer ke rekening sendiri dicatat sebagai pindah dana.</p>
+        <button class="btn" id="gmailBtn">📧 Buat skrip Gmail</button>
+        <div id="gmailBox" hidden>
+          <ol class="steps">
+            <li>Buka <b>script.google.com</b> → <b>Proyek baru</b> (pakai Gmail yang menerima email bank).</li>
+            <li>Hapus isi editor, tempel skrip di bawah, klik 💾 Simpan.</li>
+            <li>Pilih fungsi <code>pasang</code> → <b>▶ Jalankan</b> → Tinjau izin → Lanjutan → Buka (tidak aman) → Izinkan.</li>
+          </ol>
+          <textarea id="gmailScript" class="ocr" rows="8" readonly aria-label="Skrip Gmail"></textarea>
+          <div class="row-btns"><button class="btn primary" id="gmailCopy">📋 Salin skrip</button></div>
+          <p class="hint">Skrip berisi kunci rahasia. Membuat skrip baru membuat kunci lama tidak berlaku.</p>
+        </div>
+      </div>
+      <div class="card">
         <h2>Aplikasi</h2>
         <div class="acc" id="installRow" hidden><span>Pasang di layar utama HP<div class="k">Buka seperti aplikasi biasa, tanpa browser</div></span><button class="btn primary" id="installBtn">Pasang</button></div>
         <div class="acc" id="iosHint" hidden><span>Pasang di iPhone<div class="k">Ketuk tombol Bagikan ⬆️ di Safari, lalu “Tambah ke Layar Utama”</div></span></div>

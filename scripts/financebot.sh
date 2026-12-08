@@ -164,6 +164,32 @@ case "${1:-}" in
     sed -i '/^WEB_PASSCODE_HASH=/d; /^WEB_PASSCODE=/d' "$T_ENV"
     systemctl restart "$T_SVC" && echo "Passcode $T_LABEL dihapus. Login web kembali memakai kode dari bot Telegram."
     ;;
+  pemilik|owner)
+    need_root pemilik
+    echo "Nama & nomor HP/e-wallet pemilik dana. Transfer/top-up ke nama atau nomor ini dicatat sebagai"
+    echo "PINDAH DANA (bukan pengeluaran). Berlaku untuk semua bot. Kosongkan nama untuk selesai."
+    entries=()
+    for i in 1 2 3 4 5; do
+      read -rp "Nama lengkap #$i (sesuai rekening): " pname
+      pname="$(echo "$pname" | tr -cd '[:alpha:] .'"'"'-' | sed 's/  */ /g; s/^ //; s/ $//')"
+      [[ -z "$pname" ]] && break
+      read -rp "Nomor HP/e-wallet $pname (pisahkan koma, boleh kosong): " pph
+      pph="$(echo "$pph" | tr -cd '0-9,+')"
+      entries+=("$pname:$pph")
+    done
+    (( ${#entries[@]} )) || { echo "Tidak ada yang diisi. Tidak ada perubahan."; exit 0; }
+    val="$(IFS=';'; echo "${entries[*]}")"
+    for e in "$APP_DIR/.env" "$INST_ROOT"/*/.env; do
+      [[ -f "$e" ]] || continue
+      if grep -qE '^OWN_PEOPLE=' "$e"; then
+        tmp="$(mktemp)"; awk -v v="OWN_PEOPLE=$val" '/^OWN_PEOPLE=/{print v; next} {print}' "$e" > "$tmp" && cat "$tmp" > "$e"; rm -f "$tmp"
+      else
+        echo "OWN_PEOPLE=$val" >> "$e"
+      fi
+    done
+    systemctl restart "$SVC"; for n in $(instances); do systemctl restart "financebot@$n"; done
+    echo "Tersimpan untuk semua bot (${#entries[@]} orang) dan bot dijalankan ulang."
+    ;;
   tambah|add)
     need_root tambah
     name="$(echo "${2:-}" | tr '[:upper:]' '[:lower:]')"
@@ -285,6 +311,7 @@ Finance Bot — perintah   ([NAMA] = bot tambahan; tanpa NAMA = bot utama)
   sudo financebot hapus NAMA        matikan bot tambahan (data diarsipkan, tidak dihapus)
   sudo financebot domain [NAMA] D   pasang aplikasi web di domain D dengan HTTPS otomatis
   sudo financebot passcode [NAMA]   atur/ganti passcode login aplikasi web
+  sudo financebot pemilik           nama & nomor e-wallet sendiri (transfer ke sini = pindah dana)
   financebot app [NAMA]             alamat aplikasi web
   sudo financebot cek-update        cek pembaruan sekarang (semua bot ikut terupdate)
   sudo financebot rollback          kembali ke versi sebelum update terakhir

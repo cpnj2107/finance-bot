@@ -178,3 +178,60 @@ Pemasukan :
     assert ps[-1].date == date(2025, 1, 27)                 # tahun tidak terbaca sebagai nominal
     assert not ps[0].note.startswith("[") and "Tgl" not in ps[0].note
     os.environ.pop("X", None)
+
+
+GRAB = """Your Grab E-Receipt
+Selamat menikmati makanan Anda!
+TOTAL TANGGAL | WAKTU
+Rp 78100 27 Nov 26 16:23 +0700
+Jenis Kendaraan: Detail Pembayaran:
+GrabFood OVO Cash : Rp 77964
+Diterbitkan oleh Pengemudi OVO Points : Rp 136
+Pesanan ID 1x CAP CAI GORENG AYAM Rp 37000
+A-XXXX 1x Kwetiau Goreng Seafood Rp 37000
+Bakmi Contoh - Rempoa Subtotal Rp 74000
+Jl. Contoh No 1, Ciputat, 15412 Biaya Pengiriman Rp 21000
+Pengantaran Premium Rp 5000
+HEMATPROMO - Rp 25900
+Lokasi Pengantaran: Biaya Pemesanan Rp 4000
+TOTAL (INCL. TAX) Rp 78100"""
+
+MANDIRI = """Pembayaran Berhasil!
+Livin' <noreply.livin@bankmandiri.co.id>
+Halo PELANGGAN,
+Penerima
+Tokopedia
+8870880000012345
+Tanggal 27 Nov 2026
+Jam 09:04:43 WIB
+Nominal Transaksi IDR 111.716,00
+Biaya Transaksi IDR 1.000,00
+Total Transaksi IDR 112.716,00
+No. Referensi 702611270904431722
+Sumber Dana
+PELANGGAN
+****4955"""
+
+BCA_QRIS = """Internet Transaction Journal
+Hello PELANGGAN,
+You just made a transaction through myBCA.
+Status : Successful
+Transaction Date : 08 Dec 2026 12:20:57
+Transaction Type : QRIS Payment
+Payment to : QIOSPAY DIGITAL
+Source of Fund : TAHAPAN - 7651****96
+Total Payment : IDR 28,085.00
+Reference No. : 9527120261208122054223QRS1654820080"""
+
+
+def test_email_receipts():
+    from datetime import date
+
+    from bot.receipt_parser import parse_receipt
+    g = parse_receipt(GRAB)
+    assert g.amount == 77964 and g.bank == "OVO" and g.merchant == "GrabFood"      # 136 dibayar poin OVO
+    assert g.date == date(2026, 11, 27)
+    m = parse_receipt(MANDIRI)
+    assert (m.amount, m.fee, m.bank, m.merchant) == (111716, 1000, "Mandiri", "Tokopedia")
+    b = parse_receipt(BCA_QRIS)
+    assert (b.amount, b.bank, b.date) == (28085, "BCA", date(2026, 12, 8))

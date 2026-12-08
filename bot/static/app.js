@@ -418,6 +418,16 @@ const More = {
     $("#logoutBtn").addEventListener("click", async () => { if (!confirm("Keluar dari aplikasi di perangkat ini?")) return;
       await api("/api/logout", { method: "POST", body: {} }).catch(() => {}); App.showLogin(); });
     $("#reloadBtn").addEventListener("click", () => location.reload());
+    $("#gmailBtn").addEventListener("click", async () => {
+      if (!$("#gmailBox").hidden && !confirm("Buat skrip baru? Skrip lama di Gmail akan berhenti berfungsi.")) return;
+      try { const r = await api("/api/gmail", { method: "POST", body: {} });
+        $("#gmailScript").value = r.script; $("#gmailBox").hidden = false; $("#gmailBtn").textContent = "🔄 Buat ulang skrip"; }
+      catch (e) { toast("❌ " + esc(e.message), "err"); }
+    });
+    $("#gmailCopy").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText($("#gmailScript").value); toast("📋 Skrip disalin", "ok"); }
+      catch { $("#gmailScript").select(); document.execCommand("copy"); toast("📋 Skrip disalin", "ok"); }
+    });
   },
 };
 

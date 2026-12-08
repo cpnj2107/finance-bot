@@ -151,6 +151,25 @@ Keamanan: kode login hanya dikirim ke ID Telegram di `ALLOWED_USER_IDS`, passcod
 cookie `HttpOnly`/`Secure`/`SameSite=Strict`, perlindungan CSRF, CSP ketat, batas percobaan kode, dan aplikasinya
 sendiri hanya mendengarkan `127.0.0.1` (yang terbuka ke internet hanya Caddy/HTTPS).
 
+### 📧 Email transaksi dari Gmail (otomatis, dengan konfirmasi)
+
+Kirim `/gmail` ke bot (atau di web: **Lainnya → Sambungkan Gmail**) untuk mendapat skrip Google Apps Script.
+Tempel skripnya di **script.google.com**, lalu jalankan fungsi `pasang`. Setiap 5 menit, email dari bank, e-wallet, Grab/Gojek,
+Tokopedia, dan lainnya diteruskan ke bot dan muncul sebagai kartu **✅ Simpan / ❌ Abaikan**. Tidak ada yang tersimpan tanpa persetujuan Anda.
+Hanya email dari daftar pengirim itu yang keluar dari Gmail, dan kunci skrip bisa diganti kapan saja dengan `/gmail`.
+
+**Pindah dana** (top-up e-wallet milik sendiri, transfer ke rekening atas nama sendiri atau pasangan, tarik tunai, bayar kartu kredit)
+dicatat sebagai 🔁 transfer antar dompet, bukan pengeluaran. Ini berlaku untuk email maupun foto bukti yang dikirim ke bot.
+Daftarkan nama & nomor e-wallet sendiri dengan `sudo financebot pemilik`. Data ini disimpan di `.env` VPS, tidak di repository.
+Nomor HP hanya dicocokkan bila penerimanya e-wallet, karena nomor VA toko bisa memuat nomor HP.
+
+### 💾 Backup harian ke Telegram
+
+Setiap hari pukul 03:00 (`BACKUP_TELEGRAM_TIME`), bot mengirim file `backup-….db.gz` ke admin (ID pertama di `ALLOWED_USER_IDS`).
+Dengan begitu data tetap aman walaupun VPS bermasalah. `/backup` mengirim backup saat itu juga.
+**Memulihkan:** kirim file backup itu kembali ke bot, tekan **♻️ Ya, pulihkan**, dan bot menyala ulang dengan data tersebut.
+Data sebelum pemulihan tetap disimpan sebagai `data/sebelum-pulih-*.db`.
+
 ### 👨‍👩‍👧 Buku bersama (suami/istri/keluarga)
 
 Semua ID di `ALLOWED_USER_IDS` otomatis mencatat ke **satu buku** milik **ID pertama** di daftar itu.

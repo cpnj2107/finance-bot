@@ -385,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0) or 0)
         except ValueError:
             n = 0
-        limit = webapi.MAX_UPLOAD if path == "/api/scan" else 64 * 1024
+        limit = webapi.MAX_UPLOAD if path in ("/api/scan", "/api/inbox") else 64 * 1024
         if n > limit:
             self.close_connection = True
             raise webapi.ApiError("Data terlalu besar" + (" (maks 15 MB)" if path == "/api/scan" else ""), 413)
@@ -455,6 +455,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._static(path[len("/static/"):])
                 if path == "/healthz":
                     return self._json({"ok": True})
+            if path == "/api/inbox" and method == "POST":     # dari Google Apps Script (kunci rahasia)
+                from . import inbox
+                tg = inbox.key_owner(self.db, self.headers.get("X-Inbox-Key"))
+                if not tg:
+                    time.sleep(1)
+                    return self._json({"error": "Kunci tidak valid. Buat skrip baru dengan /gmail di bot."}, 401)
+                data = self._json_body()
+                return self._json(inbox.receive(self.db, tg, data.get("messages") or []))
             if method != "GET" and not self._csrf_ok():
                 return self._json({"error": "Permintaan ditolak (CSRF)."}, 403)
 
@@ -548,6 +556,12 @@ class Handler(BaseHTTPRequestHandler):
                                               self.headers.get("Content-Type", "")))
             if path == "/api/accounts":
                 return self._json(webapi.add_account(db, uid, self._json_body()))
+            if path == "/api/gmail":
+                from . import inbox
+                if not config.WEB_PUBLIC_URL:
+                    raise webapi.ApiError("Butuh domain HTTPS (sudo financebot domain …)")
+                key = inbox.new_key(db, uid)
+                return self._json({"script": inbox.script_text(config.WEB_PUBLIC_URL + "/api/inbox", key)})
             if path == "/api/budgets":
                 return self._json(webapi.set_budget(db, uid, self._json_body()))
         if method == "DELETE" and path == "/api/budgets":

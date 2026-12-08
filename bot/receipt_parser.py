@@ -51,6 +51,7 @@ TOTAL_KEYS = [
     # (pola, bobot) – semakin besar semakin diprioritaskan
     (r"grand\s*total", 100),
     (r"total\s*(?:paid|payment)|amount\s*paid|total\s*yang\s*dibayar|total\s*dibayar", 99),
+    (r"total\s*\(?\s*(?:incl|including|termasuk|sudah\s*termasuk)", 98),
     (r"total\s*(?:yang\s*)?(?:harus\s*)?(?:di)?bayar(?:kan)?", 98),
     (r"total\s*pembayaran", 97),
     (r"total\s*tagihan", 96),
@@ -189,7 +190,8 @@ def find_total(lines: list[str]) -> tuple[float | None, str, float]:
                 break
             # "Total handling fee", "Total diskon", "Total PPN" bukan total belanja
             if weight < 95 and re.search(r"total\b.*\b(?:fee|biaya|ongkir|diskon|discount|potongan|ppn|pajak|tax|hemat|"
-                                         r"item|qty|berat|weight)", low):
+                                         r"item|qty|berat|weight)", low) \
+                    and not re.search(r"incl|termasuk|including", low):
                 break
             vals = _money_values(ln[m.end():]) or _money_values(ln)
             if not vals and i + 1 < n and not EXCLUDE_KEYS.search(lines[i + 1]):
@@ -334,8 +336,30 @@ NONCASH_RX = re.compile(r"qris|debit|kartu|card|edc|flazz|e-?money|brizzi|tapcas
                         r"go-?pay|\bovo\b|\bdana\b|shopee ?pay|link ?aja|non ?tunai|cashless", re.I)
 
 
+_EWALLET_NAMES = {"ovo": "OVO", "gopay": "GoPay", "dana": "DANA", "shopeepay": "ShopeePay", "linkaja": "LinkAja",
+                  "grabpay": "OVO"}
+WALLET_BALANCE_RX = re.compile(r"\b(ovo|go-?pay|dana|shopee\s*pay|link\s*aja)\s*(?:cash|saldo|balance|wallet)\b", re.I)
+# sebagian dibayar dengan poin/koin (bukan uang): "OVO Points : Rp 136", "Koin Shopee -Rp2.000"
+POINTS_RX = re.compile(r"\b(?:points?|poin|coins?|koin)\b[^\n]{0,15}?rp\.?\s*-?\s*[\d.,]+", re.I)
+
+
+def points_used(lines: list[str]) -> float:
+    total = 0.0
+    for ln in lines:
+        if POINTS_RX.search(ln) and not re.search(r"dapat|earned|kumpul|bonus|cashback|reward", ln, re.I):
+            m = re.search(r"rp\.?\s*-?\s*([\d.,]+)", ln[POINTS_RX.search(ln).start():], re.I)
+            v = parse_number(m.group(1)) if m else None
+            if v and 0 < v < 1_000_000:
+                total += v
+    return total
+
+
 def find_payment(lines: list[str]) -> tuple[str, str]:
     """Cara bayar di struk belanja: ('cash'|'noncash'|'', nama bank/e-wallet)."""
+    for ln in lines:
+        m = WALLET_BALANCE_RX.search(ln)
+        if m and _money_values(ln):
+            return "noncash", _EWALLET_NAMES[m.group(1).lower().replace("-", "").replace(" ", "")]
     for ln in lines:
         if re.search(r"\b(tunai|cash)\b", ln, re.I) and not re.search(r"non ?tunai|cashless|cashback", ln, re.I) \
                 and _money_values(ln):
@@ -399,7 +423,7 @@ def find_party(lines: list[str], incoming: bool) -> tuple[str, str]:
     """Return (penerima, pengirim)."""
     recipient = _first_name_after([
         r"nama\s*penerima", r"beneficiary\s*name", r"nama\s*tujuan", r"\bpenerima\b", r"\bkepada\b",
-        r"dikirim\s*ke", r"transfer\s*ke", r"to\s*account", r"rekening\s*tujuan", r"^ke\b",
+        r"dikirim\s*ke", r"transfer\s*ke", r"to\s*account", r"rekening\s*tujuan", r"payment\s*to", r"^ke\b",
     ], lines)
     sender = _first_name_after([
         r"nama\s*pengirim", r"\bpengirim\b", r"diterima\s*dari", r"received\s*from", r"\bdari\b",
@@ -562,6 +586,11 @@ def parse_receipt(text: str) -> ReceiptData:
         r.pay_method, r.bank = find_payment(lines)
     else:  # invoice: bank yang tertulis biasanya rekening tujuan penjual, bukan milik kita
         r.pay_method = "noncash"
+        for ln in lines:   # tapi "OVO Cash : Rp…" di e-receipt aplikasi = dompet yang kita pakai
+            m = WALLET_BALANCE_RX.search(ln)
+            if m and _money_values(ln):
+                r.bank = _EWALLET_NAMES[m.group(1).lower().replace("-", "").replace(" ", "")]
+                break
     r.ref_no = find_ref(lines)
     r.fee = find_fee(lines)
 
@@ -583,6 +612,13 @@ def parse_receipt(text: str) -> ReceiptData:
         amt_conf = max(0.1, min(1.0, amt_conf + delta))
         if note:
             r.notes.append(note)
+
+    # sebagian dibayar pakai poin/koin: yang keluar dari dompet hanya sisanya
+    pts = points_used(lines) if r.amount else 0
+    if 0 < pts < r.amount * 0.5:
+        r.amount = round(r.amount - pts, 2)
+        r.notes.append(f"Rp{pts:,.0f} dibayar dengan poin/koin".replace(",", ".") +
+                       ", jadi yang tercatat keluar dari dompet hanya sisanya")
 
     score = amt_conf * 0.7 + (0.15 if r.date else 0) + (0.15 if (r.merchant or r.bank) else 0)
     r.confidence = round(score, 2)

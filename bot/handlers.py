@@ -911,6 +911,18 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     path = folder / f"{today():%Y%m%d}_{ocr.image_hash}{ext}"
     path.write_bytes(data)
 
+    # top-up e-wallet / transfer ke rekening sendiri -> kartu pindah dana (bukan pengeluaran)
+    if not caption.strip():
+        from . import inbox
+        tdraft = inbox.draft_from_receipt(db, uid, r, ocr.text)
+        if tdraft:
+            tdraft.update(source="ocr", receipt_path=str(path), image_hash=ocr.image_hash)
+            item = inbox.add_item(db, update.effective_user.id, uid, f"photo:{ocr.image_hash}", tdraft)
+            text, kb = inbox.card(db, item)
+            await status.delete()
+            return await reply(update, text, K([[B(b["text"], callback_data=b["callback_data"]) for b in row]
+                                                 for row in kb]))
+
     type_ = r.direction
     search_text = " ".join([r.merchant, r.memo, caption, " ".join(n for n, _ in r.items[:8])])
     if r.doc_type == "transfer" and type_ == "income":
