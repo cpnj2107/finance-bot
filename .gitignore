@@ -1,0 +1,13 @@
+.env
+data/*
+!data/.gitkeep
+__pycache__/
+.venv/
+.pytest_cache/
+.build*
+backups/
+bot/static/chart.umd.min.js
+tests/samples/*.jpg
+tests/samples/*.png
+tests/samples/*.pdf
+.ruff_cache/
