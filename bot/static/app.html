@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Keuangan</title>
+<meta name="theme-color" content="#2370cd">
+<meta name="description" content="Asisten keuangan pribadi: catat, scan struk, dan pantau pengeluaran.">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Keuangan">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="boot" id="boot"><img src="/static/icons/icon-192.png" alt="" width="64" height="64"></div>
+
+<!-- ============================================================ LOGIN -->
+<div class="login" id="login" hidden>
+  <div class="login-card card">
+    <img src="/static/icons/icon-192.png" alt="" width="56" height="56">
+    <h1>Keuangan</h1>
+    <p class="sub" id="loginSub">Memeriksa…</p>
+    <form id="loginPass" hidden autocomplete="on">
+      <input type="text" name="username" value="keuangan" autocomplete="username" hidden>
+      <label class="lbl" for="passcode">Passcode</label>
+      <input id="passcode" class="code-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••••" maxlength="128" required>
+      <button class="btn primary block" type="submit" id="passBtn">Masuk</button>
+    </form>
+    <div id="loginStep1" hidden>
+      <button class="btn primary block" id="sendCode">📨 Kirim kode ke Telegram</button>
+    </div>
+    <form id="loginStep2" hidden autocomplete="off">
+      <label class="lbl" for="code">Kode 6 digit dari bot</label>
+      <input id="code" class="code-input" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="••••••" required>
+      <button class="btn primary block" type="submit" id="verifyBtn">Masuk</button>
+      <button class="btn ghost block" type="button" id="resend">Kirim ulang kode</button>
+    </form>
+    <p class="login-msg" id="loginMsg" role="status"></p>
+  </div>
+</div>
+
+<!-- ============================================================ APP -->
+<div id="app" hidden>
+  <nav class="nav" id="nav" aria-label="Menu utama">
+    <div class="brand"><img src="/static/icons/icon-192.png" alt="" width="28" height="28"> Keuangan</div>
+    <button data-view="home" aria-current="page"><span class="ni">🏠</span><span>Beranda</span></button>
+    <button data-view="tx"><span class="ni">📋</span><span>Transaksi</span></button>
+    <button data-view="add" class="fab"><span class="ni">＋</span><span>Catat</span></button>
+    <button data-view="scan"><span class="ni">📸</span><span>Scan</span></button>
+    <button data-view="more"><span class="ni">☰</span><span>Lainnya</span></button>
+  </nav>
+
+  <main class="wrap">
+    <!-- ---------------------------------------------------- BERANDA -->
+    <section class="view" id="v-home">
+      <header>
+        <div>
+          <h1>Beranda <span id="who" class="sub"></span></h1>
+          <div class="sub" id="periodLabel">Memuat…</div>
+        </div>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Periode" id="periodSeg">
+            <button data-p="minggu">Minggu ini</button>
+            <button data-p="bulan" aria-pressed="true">Bulan ini</button>
+            <button data-p="bulanlalu">Bulan lalu</button>
+            <button data-p="3bulan">3 bulan</button>
+            <button data-p="tahun">Tahun ini</button>
+            <button data-p="custom">Pilih tanggal</button>
+          </div>
+          <div class="custom" id="customBox">
+            <input type="date" id="dStart" aria-label="Dari"> – <input type="date" id="dEnd" aria-label="Sampai">
+            <button class="btn" id="applyCustom">Terapkan</button>
+          </div>
+          <a class="btn" id="exportBtn" href="#">⬇ Excel</a>
+          <button class="btn" id="pdfBtn" title="Simpan sebagai PDF / cetak">🖨 PDF</button>
+          <button class="btn" id="refreshBtn" title="Muat ulang" aria-label="Muat ulang">⟳</button>
+        </div>
+      </header>
+      <div class="banner" id="banner"></div>
+      <p class="print-only sub" id="printNote"></p>
+
+      <section class="grid kpis" aria-label="Ringkasan">
+        <div class="card kpi"><div class="label">Total saldo semua dompet</div><div class="value num" id="kBal">–</div><div class="foot" id="kBalF"></div></div>
+        <div class="card kpi"><div class="label">Pemasukan</div><div class="value num" id="kInc">–</div><div class="foot" id="kIncF"></div></div>
+        <div class="card kpi"><div class="label">Pengeluaran</div><div class="value num" id="kExp">–</div><div class="foot" id="kExpF"></div></div>
+        <div class="card kpi"><div class="label">Selisih (masuk − keluar)</div><div class="value num" id="kNet">–</div><div class="foot" id="kNetF"></div></div>
+        <div class="card kpi"><div class="label">Rata-rata pengeluaran / hari</div><div class="value num" id="kAvg">–</div><div class="foot" id="kAvgF"></div></div>
+      </section>
+
+      <section class="grid g-2 row">
+        <div class="card">
+          <div class="card-head"><div><h2>Pengeluaran per kategori</h2><p class="hint" id="catHint"></p></div>
+            <button class="toggle" data-toggle="catTable">Lihat tabel</button></div>
+          <div class="chart-box tall"><canvas id="catChart" aria-label="Grafik pengeluaran per kategori"></canvas></div>
+          <div class="mini-table" id="catTable"></div>
+        </div>
+        <div class="card">
+          <h2>Budget</h2><p class="hint" id="budHint"></p>
+          <div class="list" id="budgets"></div>
+        </div>
+      </section>
+
+      <section class="grid g-2e row">
+        <div class="card">
+          <div class="card-head"><div><h2>Perbandingan per kategori</h2><p class="hint" id="cmpHint"></p></div>
+            <button class="toggle" data-toggle="cmpTable">Lihat tabel</button></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Periode ini</span><span><i style="background:var(--compare)"></i>Periode pembanding</span><span>▲ naik · ▼ turun</span></div>
+          <div class="chart-box tall" id="cmpBox"><canvas id="cmpChart" aria-label="Perbandingan pengeluaran per kategori"></canvas></div>
+          <div class="mini-table" id="cmpTable"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Tren kategori per bulan</h2><p class="hint">Pilih hingga 3 kategori untuk dibandingkan</p></div>
+            <button class="toggle" data-toggle="ctTable">Lihat tabel</button></div>
+          <div class="chips" id="ctChips"></div>
+          <div class="chart-box"><canvas id="ctChart" aria-label="Tren pengeluaran per kategori per bulan"></canvas></div>
+          <p class="hint" id="ctNote" style="margin:6px 0 0"></p>
+          <div class="mini-table" id="ctTable"></div>
+        </div>
+      </section>
+
+      <section class="grid g-2e row" id="timeRow">
+        <div class="card" id="dailyCard">
+          <h2 id="dailyTitle">Pengeluaran harian</h2><p class="hint" id="dailyHint"></p>
+          <div class="chart-box"><canvas id="dailyChart" aria-label="Grafik pengeluaran per hari"></canvas></div>
+        </div>
+        <div class="card" id="cumCard">
+          <h2>Akumulasi pengeluaran bulan ini</h2><p class="hint">Dibandingkan budget total dan laju ideal</p>
+          <div class="legend" id="cumLegend"></div>
+          <div class="chart-box"><canvas id="cumChart" aria-label="Grafik akumulasi pengeluaran"></canvas></div>
+        </div>
+      </section>
+
+      <section class="grid g-2 row">
+        <div class="card">
+          <div class="card-head"><div><h2>Tren bulanan</h2><p class="hint">Pemasukan dan pengeluaran per bulan (12 bulan terakhir)</p></div>
+            <button class="toggle" data-toggle="trendTable">Lihat tabel</button></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Pemasukan</span><span><i style="background:var(--series-2)"></i>Pengeluaran</span></div>
+          <div class="chart-box"><canvas id="trendChart" aria-label="Grafik tren bulanan"></canvas></div>
+          <p class="hint" id="trendNote" style="margin:6px 0 0"></p>
+          <div class="mini-table" id="trendTable"></div>
+        </div>
+        <div class="card">
+          <h2>Dompet</h2><p class="hint">Saldo saat ini</p>
+          <div id="accounts"></div>
+        </div>
+      </section>
+
+      <section class="grid g-3 row">
+        <div class="card"><h2>Insight otomatis</h2><p class="hint">Analisis dari pola transaksi Anda</p><div class="insight" id="insight"></div></div>
+        <div class="card"><h2>Top pengeluaran</h2><p class="hint">Merchant / catatan terbesar di periode ini</p><div id="top"></div>
+          <h2 style="margin-top:18px">Sumber pemasukan</h2><p class="hint"></p><div id="incomeCats"></div></div>
+        <div class="card"><h2>Target tabungan</h2><p class="hint"></p><div class="list" id="goals"></div>
+          <h2 style="margin-top:18px">Hutang & piutang</h2><p class="hint"></p><div id="debts"></div>
+          <h2 style="margin-top:18px">Transaksi rutin berikutnya</h2><p class="hint"></p><div id="recurring"></div></div>
+      </section>
+      <footer><span id="updated"></span></footer>
+    </section>
+
+    <!-- ---------------------------------------------------- CATAT -->
+    <section class="view narrow" id="v-add" hidden>
+      <h1>Catat transaksi</h1>
+      <div class="card">
+        <h2>Ketik cepat</h2>
+        <p class="hint">Sama seperti di Telegram. Contoh: <code>makan siang 25rb</code>, <code>+5jt gaji @bca</code>, <code>tf 1jt bca ke dana</code>. Boleh beberapa baris.</p>
+        <form id="quickForm" class="quick">
+          <textarea id="quickText" rows="2" placeholder="kopi 18rb" aria-label="Ketik transaksi"></textarea>
+          <div id="quickPreview" class="quick-preview"></div>
+          <button class="btn primary" type="submit" id="quickSave" disabled>Simpan</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Isi formulir</h2>
+        <form id="addForm" class="txf" autocomplete="off"></form>
+      </div>
+    </section>
+
+    <!-- ---------------------------------------------------- SCAN -->
+    <section class="view narrow" id="v-scan" hidden>
+      <h1>Scan struk / bukti transfer</h1>
+      <div class="card" id="scanPick">
+        <p class="hint">Foto struk belanja, invoice, atau bukti transfer (m-banking / e-wallet). Bisa juga PDF. Nominal, tanggal, kategori, dan dompet diisi otomatis. Anda tinggal periksa lalu simpan.</p>
+        <div class="scan-btns">
+          <label class="btn primary big">📷 Ambil foto<input type="file" id="scanCam" accept="image/*" capture="environment" hidden></label>
+          <label class="btn big">🖼 Pilih dari galeri / PDF<input type="file" id="scanFile" accept="image/*,application/pdf" hidden></label>
+        </div>
+        <p class="hint tips">Tips: letakkan di permukaan rata, cahaya terang, seluruh struk masuk bingkai, tidak miring. Screenshot m-banking juga bisa.</p>
+      </div>
+      <div class="card" id="scanBusy" hidden>
+        <div class="busy"><div class="spinner"></div><div><b id="scanStage">Mengunggah…</b><div class="hint" id="scanSub">Membaca dokumen bisa 5–20 detik.</div></div></div>
+        <div class="progress"><span id="scanProg"></span></div>
+      </div>
+      <div id="scanResult" hidden>
+        <div class="card scan-head">
+          <div class="scan-thumb" id="scanThumb"></div>
+          <div class="scan-info" id="scanInfo"></div>
+        </div>
+        <div class="card">
+          <h2>Periksa lalu simpan</h2>
+          <form id="scanForm" class="txf" autocomplete="off"></form>
+        </div>
+        <details class="card"><summary>Teks hasil baca (OCR)</summary><pre id="scanText" class="ocr"></pre></details>
+      </div>
+    </section>
+
+    <!-- ---------------------------------------------------- TRANSAKSI -->
+    <section class="view narrow" id="v-tx" hidden>
+      <header>
+        <div><h1>Transaksi</h1><div class="sub" id="txHint"></div></div>
+        <div class="controls">
+          <select id="fPeriod" aria-label="Periode">
+            <option value="bulan">Bulan ini</option><option value="bulanlalu">Bulan lalu</option>
+            <option value="minggu">Minggu ini</option><option value="3bulan">3 bulan</option>
+            <option value="tahun">Tahun ini</option><option value="semua">Semua</option>
+          </select>
+        </div>
+      </header>
+      <div class="filters">
+        <input type="search" id="fQ" placeholder="Cari catatan, merchant, no. ref…" aria-label="Cari">
+        <select id="fType" aria-label="Jenis"><option value="">Semua jenis</option><option value="expense">Pengeluaran</option><option value="income">Pemasukan</option><option value="transfer">Transfer</option></select>
+        <select id="fCat" aria-label="Kategori"><option value="">Semua kategori</option></select>
+        <select id="fAcc" aria-label="Dompet"><option value="">Semua dompet</option></select>
+      </div>
+      <div class="sums" id="txSum"></div>
+      <div class="txlist" id="txList"></div>
+      <button class="btn block" id="moreBtn" hidden>Muat lebih banyak</button>
+    </section>
+
+    <!-- ---------------------------------------------------- LAINNYA -->
+    <section class="view narrow" id="v-more" hidden>
+      <h1>Lainnya</h1>
+      <div class="card">
+        <div class="card-head"><div><h2>Dompet</h2><p class="hint">Ketuk dompet untuk koreksi saldo, jadikan default, atau arsipkan</p></div>
+          <button class="btn" id="addAccBtn">＋ Dompet</button></div>
+        <div id="accList"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Budget bulanan</h2><p class="hint" id="budMoreHint">Batas pengeluaran per bulan</p></div>
+          <button class="btn" id="addBudBtn">＋ Budget</button></div>
+        <div id="budList"></div>
+      </div>
+      <div class="card">
+        <h2>Unduh data</h2><p class="hint">File Excel berisi halaman dashboard, semua transaksi, dan ringkasan</p>
+        <div class="row-btns">
+          <a class="btn" href="/export.xlsx?period=bulan">⬇ Bulan ini</a>
+          <a class="btn" href="/export.xlsx?period=bulanlalu">⬇ Bulan lalu</a>
+          <a class="btn" href="/export.xlsx?period=tahun">⬇ Tahun ini</a>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Aplikasi</h2>
+        <div class="acc" id="installRow" hidden><span>Pasang di layar utama HP<div class="k">Buka seperti aplikasi biasa, tanpa browser</div></span><button class="btn primary" id="installBtn">Pasang</button></div>
+        <div class="acc" id="iosHint" hidden><span>Pasang di iPhone<div class="k">Ketuk tombol Bagikan ⬆️ di Safari, lalu “Tambah ke Layar Utama”</div></span></div>
+        <div class="acc"><span>Akun<div class="k" id="meName"></div></span><button class="btn" id="logoutBtn">Keluar</button></div>
+        <div class="acc"><span>Versi<div class="k" id="verTxt"></div></span><button class="btn" id="reloadBtn">Muat ulang</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ============================================================ DIALOG -->
+<dialog id="dlg"><div class="dlg-head"><strong id="dlgTitle">Bukti transaksi</strong><button class="icon-btn" data-close aria-label="Tutup">✕</button></div><div class="dlg-body" id="dlgBody"></div></dialog>
+<dialog id="editDlg" class="sheet"><div class="dlg-head"><strong id="editTitle">Ubah transaksi</strong><button class="icon-btn" data-close aria-label="Tutup">✕</button></div>
+  <form id="editForm" class="txf pad" autocomplete="off"></form></dialog>
+<dialog id="askDlg" class="sheet small"><div class="dlg-head"><strong id="askTitle"></strong><button class="icon-btn" data-close aria-label="Tutup">✕</button></div>
+  <form id="askForm" class="pad"></form></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/chart.umd.min.js"></script>
+<script src="/static/core.js"></script>
+<script src="/static/dashboard.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

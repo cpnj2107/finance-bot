@@ -115,27 +115,42 @@ whiskas 60rb /hewan               ← paksa kategori
 | `/kategori tambah Hewan pengeluaran 🐱`, `/kategori kata Hewan whiskas,pasir` | Kategori |
 | `/export bulan`, `/csv`, `/backup` | Export & backup |
 | `/pengingat off` | Matikan rekap harian |
-| `/dashboard` | Alamat dashboard web |
+| `/dashboard` · `/keluarweb` | Alamat aplikasi web · keluarkan semua perangkat |
 | `/versi` · `/update` | Versi aplikasi · cek pembaruan (VPS) |
 
 ---
 
-## 🖥 Dashboard Web
+## 📱 Aplikasi Web (bisa dipasang di HP)
 
-Dashboard ikut menyala otomatis bersama bot (di Windows, `run.bat` juga membukakan browsernya).
+Aplikasi web ikut menyala otomatis bersama bot dan memakai database yang sama, jadi semua yang dicatat
+lewat Telegram langsung muncul di web, dan sebaliknya.
 
-- **Di komputer yang menjalankan bot:** buka **http://localhost:8080**
-- **Dari HP/laptop lain di WiFi yang sama:** di file `.env` isi
-  ```
-  WEB_HOST=0.0.0.0
-  WEB_PIN=123456        # ganti dengan PIN rahasia Anda
-  ```
-  jalankan ulang bot, lalu ketik `/dashboard` di Telegram untuk mendapatkan alamatnya (mis. `http://192.168.1.5:8080`).
-  Saat pertama kali membuka dashboard dari HP, Windows mungkin menanyakan izin firewall. Pilih **Allow** untuk *Private network*.
-- Ganti port dengan `WEB_PORT`, atau matikan dashboard dengan `WEB_ENABLED=0`.
-- Tanpa `WEB_PIN`, dashboard sengaja hanya bisa dibuka dari komputer itu sendiri.
+| Menu | Isi |
+|---|---|
+| 🏠 Beranda | Ringkasan, grafik per kategori, perbandingan, tren, budget, dompet, insight · unduh Excel / PDF |
+| ＋ Catat | Ketik cepat seperti di Telegram (`makan 25rb`, `+5jt gaji @bca`, `tf 1jt bca ke dana`) atau isi formulir |
+| 📸 Scan | Foto struk / invoice / bukti transfer (atau PDF), lalu periksa dan simpan. Dompet bank terdeteksi otomatis |
+| 📋 Transaksi | Cari & saring, ketuk untuk **ubah** atau **hapus**, lihat foto bukti |
+| ☰ Lainnya | Tambah dompet, koreksi saldo, dompet default, atur budget, unduh data, keluar |
 
-Data selalu sinkron dengan Telegram (diperbarui otomatis tiap menit atau dengan tombol ⟳). Tombol **⬇ Excel** mengunduh laporan periode yang sedang dilihat (lengkap dengan sheet Dashboard), dan **🖨 PDF** menyimpan tampilan dashboard sebagai PDF (pilih *Save as PDF / Simpan sebagai PDF* di jendela cetak).
+**Masuk**, pilih salah satu:
+- **Passcode:** di VPS jalankan `sudo financebot passcode`. Passcode disimpan di `.env` dalam bentuk hash, jadi **jangan pernah ditulis di kode/repository**. Setiap kali ada yang masuk, bot memberi tahu di Telegram. Setelah 5 kali salah, login dikunci 15 menit. Untuk kembali memakai kode Telegram: `sudo financebot passcode-off`.
+- **Kode Telegram** (bawaan bila passcode belum diatur): tekan *Kirim kode ke Telegram*, lalu bot mengirim kode 6 digit (berlaku 5 menit, sekali pakai).
+
+Sesi berlaku 30 hari (`WEB_SESSION_DAYS`). Kirim `/keluarweb` ke bot untuk mengeluarkan semua perangkat.
+
+**Di VPS dengan domain sendiri (HTTPS otomatis):**
+1. Arahkan record A domain (dan `www`) ke IP VPS. Di VPS NAT, tambahkan juga domainnya di panel *Domain & Website*.
+2. Jalankan `sudo financebot domain nama-domain-anda.com`. Caddy dipasang dan sertifikat HTTPS diurus otomatis (termasuk perpanjangannya).
+3. Buka `https://nama-domain-anda.com` di HP, lalu pilih menu browser → **Tambahkan ke layar utama**.
+
+**Di komputer sendiri:** buka **http://localhost:8080**. Untuk membuka dari HP di WiFi yang sama, isi `WEB_HOST=0.0.0.0` di `.env`,
+jalankan ulang bot, lalu ketik `/dashboard` di Telegram untuk mendapatkan alamatnya.
+
+Keamanan: kode login hanya dikirim ke ID Telegram di `ALLOWED_USER_IDS`, passcode & sesi disimpan sebagai hash,
+cookie `HttpOnly`/`Secure`/`SameSite=Strict`, perlindungan CSRF, CSP ketat, batas percobaan kode, dan aplikasinya
+sendiri hanya mendengarkan `127.0.0.1` (yang terbuka ke internet hanya Caddy/HTTPS).
+
 Ingin mencoba dengan data contoh? Jalankan `python -m tests.demo_data data/demo.db`, lalu set `DB_PATH=data/demo.db`.
 
 ## 🗂 Struktur Proyek
@@ -151,12 +166,15 @@ bot/
   exporter.py        Excel/CSV, import mutasi
   xlsx_dashboard.py  sheet Dashboard modern di file Excel
   db.py              skema & query SQLite
-  web.py             server & API dashboard web (tanpa library tambahan)
-  static/            halaman dashboard + Chart.js (offline)
+  web.py             server aplikasi web + API (tanpa library tambahan)
+  webapi.py          operasi tulis web: catat/edit/hapus, scan, dompet, budget
+  webauth.py         login kode Telegram & sesi
+  wallets.py         deteksi dompet otomatis (dipakai bot & web)
+  static/            aplikasi web (PWA): app.html, app.js, dashboard.js, ikon, Chart.js
 tests/
   test_parsers.py    unit test parser
   test_ocr.py        test OCR dengan contoh dokumen nyata
-  test_web.py        test dashboard (API, PIN, file bukti)
+  test_web.py        test aplikasi web (login, CSRF, CRUD, scan, dompet, budget)
   demo_data.py       pengisi database contoh untuk mencoba dashboard
   simulate.py        simulasi end-to-end dengan server Telegram palsu (tanpa internet)
   samples/           contoh struk, bukti transfer, invoice, mutasi

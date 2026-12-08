@@ -14,6 +14,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Mes
 
 from . import config
 from . import handlers as h
+from . import webcmds
 
 # Saat berjalan di background (pythonw) tidak ada konsol: arahkan output ke devnull agar tidak error
 if sys.stdout is None or sys.stderr is None:
@@ -52,7 +53,8 @@ COMMANDS = [
     ("csv", "Export CSV", h.cmd_csv),
     ("backup", "Backup database", h.cmd_backup),
     ("pengingat", "Pengingat harian on/off", h.cmd_pengingat),
-    ("dashboard", "Link dashboard web", h.cmd_dashboard),
+    ("dashboard", "Link aplikasi web", webcmds.cmd_dashboard),
+    ("keluarweb", "Keluar dari aplikasi web di semua perangkat", webcmds.cmd_keluarweb),
     ("versi", "Versi aplikasi", h.cmd_versi),
     ("update", "Cek pembaruan aplikasi (VPS)", h.cmd_update),
 ]

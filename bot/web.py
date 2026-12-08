@@ -1,20 +1,20 @@
-"""Dashboard web lokal (tanpa dependensi tambahan, memakai http.server bawaan Python).
+"""Aplikasi web (PWA) + API, tanpa dependensi tambahan (http.server bawaan Python).
 
-Berjalan di thread terpisah bersama bot dan membaca database yang sama, jadi data
-selalu sinkron dengan yang dicatat lewat Telegram.
+Berjalan di thread terpisah bersama bot dan memakai database yang sama, jadi data selalu sinkron
+dengan yang dicatat lewat Telegram. Bisa: dashboard, catat, scan struk, edit/hapus, dompet, budget.
 
 Keamanan:
-- Default hanya bisa dibuka dari komputer yang sama (WEB_HOST=127.0.0.1).
-- Agar bisa dibuka dari HP di WiFi yang sama, set WEB_HOST=0.0.0.0 DAN WEB_PIN.
-  Tanpa PIN, server otomatis kembali ke 127.0.0.1 demi keamanan.
+- Login dengan kode sekali pakai yang dikirim bot ke Telegram (lihat webauth.py); sesi = cookie HttpOnly.
+- Permintaan tulis wajib header X-Requested-With + Origin yang cocok (anti-CSRF), CSP ketat.
+- Default hanya mendengarkan 127.0.0.1; untuk domain publik letakkan di belakang reverse proxy HTTPS
+  (Caddy) yang meneruskan ke 127.0.0.1:WEB_PORT.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import mimetypes
+import re
 import socket
 import threading
 import time
@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import config, reports
+from . import config, reports, webapi, webauth
 from .db import DB
 from .exporter import export_excel
 from .utils import NAMA_BULAN, month_range, period_range, today
@@ -46,6 +46,8 @@ def _period(q: dict) -> tuple[date, date, str]:
             return s, e, f"{s:%d/%m/%Y} – {e:%d/%m/%Y}"
         except (KeyError, ValueError):
             pass
+    if p == "semua":
+        return date(2000, 1, 1), today() + timedelta(days=3650), "Semua waktu"
     if p == "3bulan":
         t = today()
         y, m = t.year, t.month - 2
@@ -144,6 +146,7 @@ def summary(db: DB, uid: int, q: dict) -> dict:
         budgets.append({
             "name": b["cat_name"] if b["category_id"] else "Total pengeluaran",
             "icon": b["cat_icon"] if b["category_id"] else "🧮", "is_total": b["category_id"] is None,
+            "category_id": b["category_id"],
             "amount": b["amount"], "spent": spent, "ratio": spent / b["amount"] if b["amount"] else 0,
             "remaining": b["amount"] - spent,
             "safe_per_day": max(0.0, b["amount"] - spent) / max(1, bdays - bpassed + 1) if ref == t else None,
@@ -278,24 +281,25 @@ def transactions(db: DB, uid: int, q: dict) -> dict:
                 account_id=int(q["acc"]) if q.get("acc") else None)
     rows = db.list_tx(uid, s, e, limit=per + 1, offset=page * per, **filt)
     allrows = db.list_tx(uid, s, e, limit=0, **filt)
-    out = []
-    for t in rows[:per]:
-        out.append({"id": t["id"], "date": t["date"], "type": t["type"], "amount": t["amount"],
-                    "note": t["note"], "merchant": t["merchant"], "category": t["cat_name"], "icon": t["cat_icon"],
-                    "account": t["acc_name"], "to_account": t["to_acc_name"], "source": t["source"],
-                    "ref_no": t["ref_no"], "has_receipt": bool(t["receipt_path"])})
+    out = [webapi.tx_json(t) for t in rows[:per]]
     return {"rows": out, "page": page, "has_more": len(rows) > per, "count": len(allrows),
             "sum_expense": sum(t["amount"] for t in allrows if t["type"] == "expense"),
             "sum_income": sum(t["amount"] for t in allrows if t["type"] == "income")}
 
 
 def meta(db: DB, uid: int) -> dict:
+    u = db.user(uid)
+    d_acc = db.default_account(uid)
+    icons = {"cash": "💵", "bank": "🏦", "ewallet": "📱", "credit": "💳"}
     return {
-        "users": [{"id": u["id"], "name": u["name"]} for u in _visible_users(db)],
-        "uid": uid,
+        "uid": uid, "name": (u["name"] if u else "") or "", "version": config.app_version(),
         "categories": [{"id": c["id"], "name": c["name"], "icon": c["icon"], "type": c["type"]}
                        for c in db.categories(uid)],
-        "accounts": [{"id": a["id"], "name": a["name"]} for a in db.accounts(uid, include_archived=True)],
+        "accounts": [{"id": a["id"], "name": a["name"], "kind": a["kind"], "icon": icons.get(a["kind"], "💼"),
+                      "balance": db.balance(a["id"]), "default": bool(d_acc and d_acc["id"] == a["id"]),
+                      "archived": bool(a["archived"])}
+                     for a in db.accounts(uid, include_archived=True)],
+        "default_account_id": d_acc["id"] if d_acc else None,
     }
 
 
@@ -306,117 +310,259 @@ def _visible_users(db: DB):
     return users
 
 
-# ====================================================================== HTTP
-def _token(pin: str) -> str:
-    return hmac.new((config.TOKEN or "financebot").encode(), f"dash:{pin}".encode(), hashlib.sha256).hexdigest()
+CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+       "connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+       "form-action 'self'; manifest-src 'self'; worker-src 'self'")
+COOKIE = "fb_sess"
+ID_ROUTE = re.compile(r"^/api/(tx|accounts)/(\d+)(?:/(adjust|default))?$")
 
 
 class Handler(BaseHTTPRequestHandler):
     db: DB = None  # diisi saat start
-    pin: str = ""
-    server_version = "FinanceDashboard/1.0"
+    auth_off = False
+    server_version = "FinanceApp/2.0"
+    timeout = 120  # detik; koneksi menggantung diputus
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # senyapkan log akses
-        log.debug("%s - %s", self.address_string(), fmt % args)
+        log.debug("%s - %s", self.client_ip(), fmt % args)
 
     # ---------------------------------------------------------- helpers
-    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):
+    def from_proxy(self) -> bool:
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
+    def client_ip(self) -> str:
+        if self.from_proxy():
+            fwd = self.headers.get("CF-Connecting-IP") or (self.headers.get("X-Forwarded-For") or "").split(",")[0]
+            if fwd.strip():
+                return fwd.strip()
+        return self.client_address[0]
+
+    def is_https(self) -> bool:
+        return self.from_proxy() and (self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+                                      or bool(self.headers.get("CF-Connecting-IP")))
+
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None, cache: str = "no-store"):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Permissions-Policy", "geolocation=(), microphone=(), payment=()")
+        if self.is_https():
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-    def _json(self, obj, code=200):
-        self._send(code, json.dumps(obj, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8")
+    def _json(self, obj, code=200, extra=None):
+        self._send(code, json.dumps(obj, ensure_ascii=False, default=str).encode(),
+                   "application/json; charset=utf-8", extra)
 
-    def _authed(self) -> bool:
-        if not self.pin:
-            return True
+    def _token(self) -> str | None:
         c = SimpleCookie(self.headers.get("Cookie", ""))
-        tok = c.get("fb_session")
-        return bool(tok and hmac.compare_digest(tok.value, _token(self.pin)))
+        return c[COOKIE].value if COOKIE in c else None
 
-    def _uid(self, q: dict) -> int | None:
-        users = _visible_users(self.db)
-        ids = [u["id"] for u in users]
+    def _session_uid(self) -> int | None:
+        if self.auth_off:
+            users = _visible_users(self.db)
+            return users[0]["id"] if users else None
+        return webauth.session_user(self.db, self._token())
+
+    def _cookie(self, token: str, max_age: int) -> str:
+        secure = "; Secure" if self.is_https() else ""
+        return f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
+
+    def _read_body(self, path: str) -> bytes:
+        """Baca seluruh body di awal (wajib, agar koneksi keep-alive tidak tercemar sisa body)."""
         try:
-            want = int(q.get("uid", 0))
+            n = int(self.headers.get("Content-Length", 0) or 0)
         except ValueError:
-            want = 0
-        if want in ids:
-            return want
-        return ids[0] if ids else None
+            n = 0
+        limit = webapi.MAX_UPLOAD if path == "/api/scan" else 64 * 1024
+        if n > limit:
+            self.close_connection = True
+            raise webapi.ApiError("Data terlalu besar" + (" (maks 15 MB)" if path == "/api/scan" else ""), 413)
+        if n < 0:
+            self.close_connection = True
+            return b""
+        return self.rfile.read(n) if n else b""
 
-    # ---------------------------------------------------------- routes
-    def do_POST(self):
-        if urlparse(self.path).path != "/login":
-            return self._send(404, b"not found", "text/plain")
-        n = min(int(self.headers.get("Content-Length", 0) or 0), 1000)
-        form = parse_qs(self.rfile.read(n).decode(errors="ignore"))
-        pin = (form.get("pin") or [""])[0]
-        if self.pin and hmac.compare_digest(pin, self.pin):
-            self.send_response(303)
-            self.send_header("Location", "/")
-            self.send_header("Set-Cookie", f"fb_session={_token(self.pin)}; HttpOnly; SameSite=Strict; Path=/; "
-                                           "Max-Age=2592000")
-            self.end_headers()
-        else:
-            time.sleep(1.5)  # perlambat tebak-tebakan PIN
-            self._send(200, _login_page("PIN salah, coba lagi.").encode(), "text/html; charset=utf-8")
+    def _json_body(self) -> dict:
+        try:
+            data = json.loads(self._raw.decode() or "{}")
+        except ValueError:
+            raise webapi.ApiError("Format data tidak valid") from None
+        if not isinstance(data, dict):
+            raise webapi.ApiError("Format data tidak valid")
+        return data
+
+    def _csrf_ok(self) -> bool:
+        """Tulis data hanya dari aplikasi sendiri: header khusus (tak bisa dikirim situs lain tanpa CORS)
+        + Origin (bila ada) harus sama dengan host yang diakses."""
+        if self.headers.get("X-Requested-With") != "fetch":
+            return False
+        origin = self.headers.get("Origin")
+        if origin:
+            host = self.headers.get("X-Forwarded-Host") if self.from_proxy() else None
+            host = host or self.headers.get("Host", "")
+            if urlparse(origin).netloc != host:
+                return False
+        return True
+
+    # ---------------------------------------------------------- routing
+    def do_HEAD(self):
+        self.do_GET()
 
     def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method: str):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         path = url.path
+        self._raw = b""
         try:
-            if path.startswith("/static/"):
-                return self._static(path[len("/static/"):])
-            if not self._authed():
-                if path.startswith("/api/") or path in ("/export.xlsx", "/receipt"):
-                    return self._json({"error": "unauthorized"}, 401)
-                return self._send(200, _login_page().encode(), "text/html; charset=utf-8")
-            if path == "/logout":
-                self.send_response(303)
-                self.send_header("Location", "/")
-                self.send_header("Set-Cookie", "fb_session=; Max-Age=0; Path=/")
-                return self.end_headers()
-            if path in ("/", "/index.html"):
-                return self._static("dashboard.html")
-            uid = self._uid(q)
+            if method not in ("GET", "HEAD"):
+                self._raw = self._read_body(path)
+            if method in ("GET", "HEAD"):
+                if path in ("/", "/index.html", "/app"):
+                    return self._static("app.html")
+                if path in ("/manifest.webmanifest", "/sw.js"):
+                    return self._static(path.lstrip("/"))
+                if path.startswith("/static/icons/"):
+                    from .icons import png
+                    data = png(path.rsplit("/", 1)[-1])
+                    if data:
+                        return self._send(200, data, "image/png", cache="public, max-age=604800")
+                    return self._send(404, b"not found", "text/plain")
+                if path.startswith("/static/"):
+                    return self._static(path[len("/static/"):])
+                if path == "/healthz":
+                    return self._json({"ok": True})
+            if method != "GET" and not self._csrf_ok():
+                return self._json({"error": "Permintaan ditolak (CSRF)."}, 403)
+
+            # ---- login (tanpa sesi)
+            if path == "/api/auth" and method == "GET":
+                return self._json({"mode": webauth.mode()})
+            if path == "/api/login/passcode" and method == "POST":
+                if webauth.mode() != "passcode":
+                    return self._json({"error": "Login passcode belum diaktifkan."}, 400)
+                uid, err = webauth.login_passcode(self.db, str(self._json_body().get("passcode", "")),
+                                                  self.client_ip(), self.headers.get("User-Agent", ""))
+                if not uid:
+                    time.sleep(1)
+                    return self._json({"error": err}, 429 if "Tunggu" in err else 401)
+                token = webauth.create_session(self.db, uid, self.headers.get("User-Agent", ""))
+                return self._json({"ok": True}, extra={
+                    "Set-Cookie": self._cookie(token, config.WEB_SESSION_DAYS * 86400)})
+            if path.startswith("/api/login/") and webauth.mode() == "passcode":
+                return self._json({"error": "Gunakan passcode untuk masuk."}, 400)
+            if path == "/api/login/request" and method == "POST":
+                ok, msg = webauth.request_code(self.db, self.client_ip(), self.headers.get("User-Agent", ""))
+                return self._json({"ok": ok, "message": msg}, 200 if ok else 429)
+            if path == "/api/login/verify" and method == "POST":
+                if webauth.locked():
+                    return self._json({"error": "Terlalu banyak percobaan. Tunggu 15 menit."}, 429)
+                uid = webauth.verify_code(str(self._json_body().get("code", "")))
+                if not uid:
+                    time.sleep(1)
+                    return self._json({"error": "Kode salah atau kedaluwarsa."}, 401)
+                token = webauth.create_session(self.db, uid, self.headers.get("User-Agent", ""))
+                return self._json({"ok": True}, extra={
+                    "Set-Cookie": self._cookie(token, config.WEB_SESSION_DAYS * 86400)})
+            if path == "/api/logout" and method == "POST":
+                webauth.end_session(self.db, self._token())
+                return self._json({"ok": True}, extra={"Set-Cookie": self._cookie("", 0)})
+
+            uid = self._session_uid()
             if uid is None:
-                return self._json({"error": "nouser"}, 404)
+                return self._json({"error": "unauthorized", "auth": not self.auth_off}, 401)
+            return self._route(method, path, q, uid)
+        except webapi.ApiError as e:
+            self._json({"error": str(e)}, e.code)
+        except Exception:  # noqa: BLE001
+            log.exception("web error %s %s", method, path)
+            self._json({"error": "Terjadi kesalahan di server."}, 500)
+
+    def _route(self, method: str, path: str, q: dict, uid: int):
+        db = self.db
+        if method == "GET":
+            if path == "/api/me":
+                return self._json(meta(db, uid))
             if path == "/api/meta":
-                return self._json(meta(self.db, uid))
+                return self._json(meta(db, uid))
             if path == "/api/summary":
-                return self._json(summary(self.db, uid, q))
+                return self._json(summary(db, uid, q))
             if path == "/api/tx":
-                return self._json(transactions(self.db, uid, q))
+                return self._json(transactions(db, uid, q))
             if path == "/receipt":
                 return self._receipt(uid, q)
             if path == "/export.xlsx":
                 s, e, _ = _period(q)
-                data = export_excel(self.db, uid, s, e)
+                data = export_excel(db, uid, s, e)
                 return self._send(200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                   {"Content-Disposition": f'attachment; filename="Keuangan_{s:%Y%m%d}-{e:%Y%m%d}.xlsx"'})
-            self._send(404, b"not found", "text/plain")
-        except Exception as ex:  # noqa: BLE001
-            log.exception("dashboard error")
-            self._json({"error": str(ex)}, 500)
+        m = ID_ROUTE.match(path)
+        if m:
+            kind, ident, action = m.group(1), int(m.group(2)), m.group(3)
+            if kind == "tx" and not action:
+                if method == "GET":
+                    return self._json(webapi.get_tx(db, uid, ident))
+                if method == "PUT":
+                    return self._json(webapi.update_tx(db, uid, ident, self._json_body()))
+                if method == "DELETE":
+                    return self._json(webapi.delete_tx(db, uid, ident))
+            if kind == "accounts":
+                if action == "adjust" and method == "POST":
+                    return self._json(webapi.adjust_account(db, uid, ident, self._json_body()))
+                if action == "default" and method == "POST":
+                    return self._json(webapi.set_default_account(db, uid, ident))
+                if not action and method == "DELETE":
+                    return self._json(webapi.archive_account(db, uid, ident))
+        if method == "POST":
+            if path == "/api/tx":
+                return self._json(webapi.create_tx(db, uid, self._json_body()))
+            if path == "/api/quick":
+                return self._json(webapi.quick(db, uid, self._json_body()))
+            if path == "/api/scan":
+                return self._json(webapi.scan(db, uid, self._raw, q.get("name", "upload"),
+                                              self.headers.get("Content-Type", "")))
+            if path == "/api/accounts":
+                return self._json(webapi.add_account(db, uid, self._json_body()))
+            if path == "/api/budgets":
+                return self._json(webapi.set_budget(db, uid, self._json_body()))
+        if method == "DELETE" and path == "/api/budgets":
+            return self._json(webapi.delete_budget(db, uid, q))
+        self._json({"error": "not found"}, 404)
 
     def _static(self, name: str):
         f = (STATIC / name).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file():
             return self._send(404, b"not found", "text/plain")
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript",):
+        if f.suffix == ".webmanifest":
+            ctype = "application/manifest+json"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/manifest+json"):
             ctype += "; charset=utf-8"
-        self._send(200, f.read_bytes(), ctype)
+        extra = {"Service-Worker-Allowed": "/"} if name == "sw.js" else None
+        # aset diperiksa ulang tiap dimuat (ETag-lite lewat no-cache) agar update langsung terlihat
+        self._send(200, f.read_bytes(), ctype, extra, cache="no-cache")
 
     def _receipt(self, uid: int, q: dict):
         t = self.db.get_tx(int(q.get("id", 0) or 0), uid)
@@ -426,7 +572,7 @@ class Handler(BaseHTTPRequestHandler):
         if config.RECEIPT_DIR.resolve() not in f.parents or not f.is_file():
             return self._send(404, b"not found", "text/plain")
         ctype = "application/pdf" if f.suffix.lower() == ".pdf" else "image/jpeg"
-        self._send(200, f.read_bytes(), ctype)
+        self._send(200, f.read_bytes(), ctype, cache="private, max-age=3600")
 
 
 def resolve_receipt(stored: str, uid: int) -> Path:
@@ -439,27 +585,6 @@ def resolve_receipt(stored: str, uid: int) -> Path:
         return p.resolve()
     name = PureWindowsPath(stored).name if "\\" in stored else p.name
     return (config.RECEIPT_DIR / str(uid) / name).resolve()
-
-
-def _login_page(err: str = "") -> str:
-    msg = f'<p class="err">{err}</p>' if err else ""
-    return f"""<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Masuk — Dashboard Keuangan</title>
-<style>
-body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f5f7;color:#191919;display:grid;
-place-items:center;min-height:100vh;margin:0}}
-form{{background:#fff;padding:32px;border-radius:14px;box-shadow:0 1px 3px rgba(0,0,0,.08);width:min(320px,88vw)}}
-h1{{font-size:20px;margin:0 0 4px}} p{{color:#666;font-size:14px;margin:0 0 20px}}
-input{{width:100%;box-sizing:border-box;padding:12px;font-size:18px;border:1px solid #ccc;border-radius:8px;
-letter-spacing:4px;text-align:center}}
-button{{width:100%;margin-top:12px;padding:12px;font-size:16px;border:0;border-radius:8px;background:#2370cd;
-color:#fff;cursor:pointer}} .err{{color:#c62828}}
-@media (prefers-color-scheme:dark){{body{{background:#0b0b0b;color:#efefef}}form{{background:#191919}}
-input{{background:#222;color:#efefef;border-color:#444}}}}
-</style></head><body><form method="post" action="/login"><h1>💰 Dashboard Keuangan</h1>
-<p>Masukkan PIN dashboard (WEB_PIN di file .env).</p>{msg}
-<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" autofocus required>
-<button>Masuk</button></form></body></html>"""
 
 
 # ====================================================================== start
@@ -481,7 +606,8 @@ def urls() -> list[str]:
     if not _server:
         return []
     port = _server.server_address[1]
-    out = [f"http://localhost:{port}"]
+    out = [config.WEB_PUBLIC_URL] if config.WEB_PUBLIC_URL else []
+    out.append(f"http://localhost:{port}")
     if _server.server_address[0] == "0.0.0.0":
         ip = lan_ip()
         if ip:
@@ -493,21 +619,24 @@ def start(db: DB) -> ThreadingHTTPServer | None:
     global _server
     if not config.WEB_ENABLED:
         return None
-    host, port, pin = config.WEB_HOST, config.WEB_PORT, config.WEB_PIN
-    if host not in ("127.0.0.1", "localhost") and not pin:
-        log.warning("WEB_HOST=%s tanpa WEB_PIN tidak aman — dashboard hanya dibuka untuk komputer ini (127.0.0.1). "
-                    "Isi WEB_PIN di .env agar bisa diakses dari HP.", host)
-        host = "127.0.0.1"
-    Handler.db, Handler.pin = db, pin
+    host, port = config.WEB_HOST, config.WEB_PORT
+    auth_off = config.WEB_AUTH == "off"
+    if auth_off and host not in ("127.0.0.1", "localhost"):
+        log.warning("WEB_AUTH=off hanya diizinkan untuk 127.0.0.1 — login Telegram tetap diwajibkan.")
+        auth_off = False
+    if config.WEB_PIN:
+        log.info("WEB_PIN tidak dipakai lagi: login aplikasi web kini memakai kode dari bot Telegram.")
+    webauth.ensure_schema(db)
+    Handler.db, Handler.auth_off = db, auth_off
     try:
         _server = ThreadingHTTPServer((host, port), Handler)
     except OSError as e:
-        log.error("Dashboard gagal berjalan di port %s: %s (ganti WEB_PORT di .env)", port, e)
+        log.error("Aplikasi web gagal berjalan di port %s: %s (ganti WEB_PORT di .env)", port, e)
         return None
     _server.daemon_threads = True
-    threading.Thread(target=_server.serve_forever, name="dashboard", daemon=True).start()
+    threading.Thread(target=_server.serve_forever, name="webapp", daemon=True).start()
     for u in urls():
-        log.info("Dashboard web: %s", u)
+        log.info("Aplikasi web: %s", u)
     return _server
 
 

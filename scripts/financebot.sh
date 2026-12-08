@@ -81,11 +81,44 @@ case "${1:-}" in
     need_root env
     "${EDITOR:-nano}" "$APP_DIR/.env" && systemctl restart "$SVC" && echo "Konfigurasi disimpan, bot dijalankan ulang."
     ;;
-  dashboard)
-    port="$(grep -E '^WEB_PORT=' "$APP_DIR/.env" 2>/dev/null | cut -d= -f2)"; port="${port:-8080}"
-    ip="$(hostname -I | awk '{print $1}')"
-    echo "Dari komputer Anda jalankan:  ssh -L ${port}:localhost:${port} root@${ip}"
-    echo "(tambah -p PORT bila SSH memakai port selain 22), lalu buka http://localhost:${port}"
+  domain|web)
+    need_root domain
+    [[ -n "${2:-}" ]] || grep -qE '^WEB_DOMAIN=.' "$APP_DIR/.env" || { echo "Pakai: sudo financebot domain nama-domain-anda.com"; exit 1; }
+    bash "$APP_DIR/scripts/setup_web.sh" "${2:-}"
+    ;;
+  passcode|pin)
+    need_root passcode
+    env="$APP_DIR/.env"
+    echo "Passcode untuk masuk ke aplikasi web (minimal 6 karakter). Ketikan tidak terlihat di layar."
+    read -rsp "Passcode baru  : " p1; echo
+    read -rsp "Ulangi passcode: " p2; echo
+    [[ "$p1" == "$p2" ]] || { echo "Passcode tidak sama. Ulangi perintahnya."; exit 1; }
+    (( ${#p1} >= 6 )) || { echo "Terlalu pendek, minimal 6 karakter."; exit 1; }
+    hash="$(cd "$APP_DIR" && printf '%s\n' "$p1" | "$APP_DIR/.venv/bin/python" -m bot.webauth)" || { echo "Gagal membuat hash."; exit 1; }
+    [[ "$hash" == pbkdf2_sha256\$* ]] || { echo "Gagal membuat hash."; exit 1; }
+    unset p1 p2
+    sed -i '/^WEB_PASSCODE=/d' "$env"
+    if grep -qE '^WEB_PASSCODE_HASH=' "$env"; then sed -i "s|^WEB_PASSCODE_HASH=.*|WEB_PASSCODE_HASH=$hash|" "$env"
+    else echo "WEB_PASSCODE_HASH=$hash" >> "$env"; fi
+    systemctl restart "$SVC"
+    echo "Passcode disimpan (dalam bentuk hash) dan bot dijalankan ulang. Login web kini memakai passcode."
+    echo "Kembali ke login kode Telegram: sudo financebot passcode-off"
+    ;;
+  passcode-off)
+    need_root passcode-off
+    sed -i '/^WEB_PASSCODE_HASH=/d; /^WEB_PASSCODE=/d' "$APP_DIR/.env"
+    systemctl restart "$SVC" && echo "Passcode dihapus. Login web kembali memakai kode dari bot Telegram."
+    ;;
+  dashboard|app)
+    url="$(grep -E '^WEB_PUBLIC_URL=' "$APP_DIR/.env" 2>/dev/null | cut -d= -f2-)"
+    if [[ -n "$url" ]]; then
+      echo "Aplikasi web: $url  (masuk dengan kode yang dikirim bot ke Telegram)"
+    else
+      port="$(grep -E '^WEB_PORT=' "$APP_DIR/.env" 2>/dev/null | cut -d= -f2)"; port="${port:-8080}"
+      ip="$(hostname -I | awk '{print $1}')"
+      echo "Belum ada domain. Pasang dengan: sudo financebot domain nama-domain-anda.com"
+      echo "Sementara, dari komputer Anda:  ssh -L ${port}:localhost:${port} root@${ip}  lalu buka http://localhost:${port}"
+    fi
     ;;
   *)
     cat <<EOF
@@ -100,7 +133,9 @@ Finance Bot — perintah:
   sudo financebot cek-update cek pembaruan otomatis sekarang (zip / Git)
   sudo financebot rollback   kembali ke versi sebelum update terakhir
   sudo financebot repo URL   aktifkan auto-update dari repository Git (GitHub)
-  financebot dashboard       cara membuka dashboard web dari komputer Anda
+  sudo financebot domain D   pasang aplikasi web di domain D dengan HTTPS otomatis
+  sudo financebot passcode   atur/ganti passcode login aplikasi web
+  financebot app             alamat aplikasi web
 EOF
     ;;
 esac

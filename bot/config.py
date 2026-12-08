@@ -28,7 +28,16 @@ RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
 WEB_ENABLED = os.getenv("WEB_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
 WEB_HOST = os.getenv("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1"
 WEB_PORT = int(os.getenv("WEB_PORT", "8080") or 8080)
-WEB_PIN = os.getenv("WEB_PIN", "").strip()
+WEB_PIN = os.getenv("WEB_PIN", "").strip()  # usang: kini login memakai kode Telegram
+# Aplikasi web publik (mis. https://keuangan.domain.id). Login selalu memakai kode dari bot Telegram.
+WEB_PUBLIC_URL = os.getenv("WEB_PUBLIC_URL", "").strip().rstrip("/")
+WEB_AUTH = os.getenv("WEB_AUTH", "telegram").strip().lower()   # telegram | off (off hanya untuk 127.0.0.1)
+WEB_SESSION_DAYS = int(os.getenv("WEB_SESSION_DAYS", "30") or 30)
+# Login dengan passcode (bila diisi, menggantikan kode Telegram). Simpan sebagai hash:
+#   VPS: sudo financebot passcode    ·    WEB_PASSCODE (teks biasa) hanya untuk komputer sendiri
+WEB_PASSCODE_HASH = os.getenv("WEB_PASSCODE_HASH", "").strip()
+WEB_PASSCODE = os.getenv("WEB_PASSCODE", "").strip()
+TELEGRAM_BASE_URL = os.getenv("TELEGRAM_BASE_URL", "").strip()
 
 
 def app_version() -> str:
