@@ -9,7 +9,6 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
-BLUE = (35, 112, 205, 255)
 SOFT = (204, 227, 253, 255)
 WHITE = (255, 255, 255, 255)
 SIZES = {  # nama file -> (ukuran, maskable, sudut membulat)
@@ -35,14 +34,20 @@ def _font(px: int):
         return None
 
 
-def draw(size: int, maskable: bool = False, rounded: bool = True) -> Image.Image:
+def _rgb(hexcolor: str) -> tuple[int, int, int, int]:
+    h = hexcolor.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), 255
+
+
+def draw(size: int, maskable: bool = False, rounded: bool = True, color: str = "#2370cd") -> Image.Image:
+    bg = _rgb(color)
     S = size * 4  # digambar besar lalu diperkecil agar halus
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     if rounded and not maskable:
-        d.rounded_rectangle([0, 0, S - 1, S - 1], radius=int(S * .22), fill=BLUE)
+        d.rounded_rectangle([0, 0, S - 1, S - 1], radius=int(S * .22), fill=bg)
     else:
-        d.rectangle([0, 0, S, S], fill=BLUE)
+        d.rectangle([0, 0, S, S], fill=bg)
     w = S * (.62 if maskable else .78)
     h = w * .72
     x0, y0 = (S - w) / 2, S * .5 - w * .36
@@ -50,19 +55,19 @@ def draw(size: int, maskable: bool = False, rounded: bool = True) -> Image.Image
     px0, py0 = x0 + w * .58, y0 + h * .32
     d.rounded_rectangle([px0, py0, x0 + w * 1.04, py0 + h * .36], radius=int(w * .07), fill=SOFT)  # kantong
     r = h * .13
-    d.ellipse([px0 + w * .08, py0 + h * .12, px0 + w * .08 + r, py0 + h * .12 + r], fill=BLUE)
+    d.ellipse([px0 + w * .08, py0 + h * .12, px0 + w * .08 + r, py0 + h * .12 + r], fill=bg)
     font = _font(int(w * .26))
     if font:
-        d.text((x0 + w * .08, y0 + h * .5), "Rp", font=font, fill=BLUE, anchor="lm")
+        d.text((x0 + w * .08, y0 + h * .5), "Rp", font=font, fill=bg, anchor="lm")
     return im.resize((size, size), Image.LANCZOS)
 
 
-@lru_cache(maxsize=8)
-def png(name: str) -> bytes | None:
+@lru_cache(maxsize=16)
+def png(name: str, color: str = "#2370cd") -> bytes | None:
     spec = SIZES.get(name)
     if not spec:
         return None
-    im = draw(*spec)
+    im = draw(*spec, color=color)
     if name == "apple-touch-icon.png":
         im = im.convert("RGB")
     buf = io.BytesIO()

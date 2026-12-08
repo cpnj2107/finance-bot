@@ -151,6 +151,19 @@ Keamanan: kode login hanya dikirim ke ID Telegram di `ALLOWED_USER_IDS`, passcod
 cookie `HttpOnly`/`Secure`/`SameSite=Strict`, perlindungan CSRF, CSP ketat, batas percobaan kode, dan aplikasinya
 sendiri hanya mendengarkan `127.0.0.1` (yang terbuka ke internet hanya Caddy/HTTPS).
 
+### 👥 Beberapa bot keuangan sekaligus (VPS)
+
+Satu VPS bisa menjalankan beberapa bot dengan token Telegram, database, backup, passcode, dan subdomain masing-masing.
+Datanya terpisah total, sementara kodenya dipakai bersama, jadi satu kali update langsung memperbarui semua bot.
+
+```
+sudo financebot tambah crabby      # minta token bot baru, ID pemakai, nama app, domain, passcode
+financebot daftar                  # semua bot & alamat webnya
+financebot status crabby           # perintah lain menerima NAMA bot: log, restart, backup, env, passcode, domain
+sudo financebot hapus crabby       # matikan (data diarsipkan, tidak dihapus)
+```
+Sebelum `tambah`, buat record DNS A untuk subdomainnya (mis. `crabby` → IP VPS). Tiap bot butuh ±100–150 MB RAM.
+
 Ingin mencoba dengan data contoh? Jalankan `python -m tests.demo_data data/demo.db`, lalu set `DB_PATH=data/demo.db`.
 
 ## 🗂 Struktur Proyek

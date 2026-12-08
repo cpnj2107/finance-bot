@@ -1,11 +1,15 @@
 """Konfigurasi aplikasi dibaca dari environment / file .env."""
 import os
+import re
 from pathlib import Path
 
+# FINANCEBOT_ENV: file .env milik satu "instance" (bot tambahan di VPS, lihat `financebot tambah`).
+# Hanya file itu yang dibaca, supaya pengaturan bot utama tidak ikut terbawa.
+_ENV_FILE = os.getenv("FINANCEBOT_ENV", "").strip()
 try:
     from dotenv import load_dotenv
 
-    load_dotenv()
+    load_dotenv(_ENV_FILE) if _ENV_FILE else load_dotenv()
 except ImportError:  # dotenv opsional
     pass
 
@@ -38,6 +42,11 @@ WEB_SESSION_DAYS = int(os.getenv("WEB_SESSION_DAYS", "30") or 30)
 WEB_PASSCODE_HASH = os.getenv("WEB_PASSCODE_HASH", "").strip()
 WEB_PASSCODE = os.getenv("WEB_PASSCODE", "").strip()
 TELEGRAM_BASE_URL = os.getenv("TELEGRAM_BASE_URL", "").strip()
+# Nama & warna aplikasi web (membedakan beberapa bot di layar utama HP)
+WEB_APP_NAME = (os.getenv("WEB_APP_NAME", "").strip() or "Keuangan")[:30]
+WEB_APP_COLOR = os.getenv("WEB_APP_COLOR", "").strip() or "#2370cd"
+if not re.fullmatch(r"#[0-9a-fA-F]{6}", WEB_APP_COLOR):
+    WEB_APP_COLOR = "#2370cd"
 
 
 def app_version() -> str:

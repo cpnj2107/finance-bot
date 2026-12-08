@@ -116,6 +116,10 @@ fi
 log "Pembaruan ditemukan: $VERSION_INFO"
 notify "🔄 Memasang pembaruan: $VERSION_INFO"
 sudo -u "$APP_USER" "$APP_DIR/scripts/backup.sh" >>"$LOG" 2>&1 || log "Peringatan: backup gagal"
+for inst in /opt/finance-bot-inst/*/; do   # bot tambahan ikut dibackup
+  [[ -f "$inst/.env" ]] || continue
+  sudo -u "$APP_USER" "$APP_DIR/scripts/backup.sh" "$inst" >>"$LOG" 2>&1 || log "Peringatan: backup $inst gagal"
+done
 
 # salinan versi lama untuk rollback
 rsync -a --delete --exclude 'data/' --exclude 'backups/' --exclude '.env' --exclude '.venv/' \

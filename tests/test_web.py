@@ -280,3 +280,41 @@ def test_passcode_hash_cli():
         assert wa.check_passcode("120000") and not wa.check_passcode("120001") and not wa.check_passcode("")
     finally:
         config.WEB_PASSCODE_HASH = old
+
+
+def test_instance_env_isolated(tmp_path):
+    """Bot tambahan hanya membaca .env miliknya (FINANCEBOT_ENV), bukan .env bot utama."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent
+    main_dir = tmp_path / "utama"
+    main_dir.mkdir()
+    (main_dir / ".env").write_text("TELEGRAM_BOT_TOKEN=1:UTAMA\nWEB_PASSCODE=rahasia-utama\nWEB_PORT=8080\n")
+    inst = tmp_path / "crabby"
+    (inst / "data").mkdir(parents=True)
+    (inst / ".env").write_text(f"TELEGRAM_BOT_TOKEN=2:CRABBY\nDB_PATH={inst}/data/finance.db\n"
+                               f"RECEIPT_DIR={inst}/data/receipts\nWEB_PORT=8081\nWEB_APP_NAME=Crabby\n"
+                               "WEB_APP_COLOR=#0f9d58\n")
+    code = ("from bot import config as c; print(c.TOKEN, c.WEB_PORT, c.WEB_APP_NAME, c.WEB_APP_COLOR, "
+            "repr(c.WEB_PASSCODE), c.DB_PATH)")
+    env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(root), "FINANCEBOT_ENV": str(inst / ".env")}
+    out = subprocess.run([sys.executable, "-c", code], cwd=main_dir, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["2:CRABBY", "8081", "Crabby", "#0f9d58", "''", f"{inst}/data/finance.db"]
+
+
+def test_app_name_and_color(server):
+    base, _ = server
+    old = (config.WEB_APP_NAME, config.WEB_APP_COLOR)
+    config.WEB_APP_NAME, config.WEB_APP_COLOR = "Crabby", "#0f9d58"
+    try:
+        body = call(base, "/")[1].decode()
+        assert "<title>Crabby</title>" in body and "{{" not in body and 'content="#0f9d58"' in body
+        man = j(call(base, "/manifest.webmanifest"))
+        assert man["short_name"] == "Crabby" and man["theme_color"] == "#0f9d58"
+        from bot.icons import png
+        assert png("icon-192.png", "#0f9d58") != png("icon-192.png", "#2370cd")
+    finally:
+        config.WEB_APP_NAME, config.WEB_APP_COLOR = old

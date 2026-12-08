@@ -109,7 +109,7 @@ def login_passcode(db: DB, passcode: str, ip: str, device: str) -> tuple[int | N
     if not users:
         return None, "Belum ada pengguna. Kirim /start ke bot di Telegram terlebih dahulu."
     if check_passcode(passcode):
-        _notify_async(users, f"🔓 Ada yang masuk ke aplikasi web Keuangan.\nPerangkat: {html.escape(device[:80]) or '-'}\n"
+        _notify_async(users, f"🔓 Ada yang masuk ke aplikasi web {html.escape(config.WEB_APP_NAME)}.\nPerangkat: {html.escape(device[:80]) or '-'}\n"
                              "Bukan Anda? Kirim /keluarweb lalu ganti passcode di VPS: <code>sudo financebot passcode</code>")
         return users[0]["id"], ""
     now = time.time()
@@ -169,7 +169,7 @@ def request_code(db: DB, ip: str, device: str) -> tuple[bool, str]:
         code = f"{secrets.randbelow(10**6):06d}"
         with _lock:
             _codes[_h(code)] = (u["id"], time.time() + CODE_TTL)
-        msg = (f"🔐 Kode masuk aplikasi web Keuangan: <code>{code}</code>\n"
+        msg = (f"🔐 Kode masuk aplikasi web {html.escape(config.WEB_APP_NAME)}: <code>{code}</code>\n"
                f"Berlaku 5 menit. Perangkat: {html.escape(device[:60]) or '-'}\n\n"
                "Jika Anda tidak sedang masuk ke aplikasi web, abaikan pesan ini dan jangan bagikan kodenya.")
         if send_telegram(u["chat_id"], msg):

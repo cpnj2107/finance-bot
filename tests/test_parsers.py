@@ -97,3 +97,57 @@ def test_english_invoice():
 def test_no_phone_numbers_as_amount():
     r = parse_receipt("WARUNG BU SRI\nTelp 081234567890\nNasi rames 15.000\nEs teh 5.000\nTotal 20.000")
     assert r.amount == 20000
+
+
+GOFOOD = """Thursday, 3 December 2026
+Transaction ID: F-1234567890
+Hi Pelanggan,
+Thanks for using GoFood
+Total paid Rp66.500
+Transaction details
+2 [GM] Ricebox Sei Campur Reguler @Rp50.900 Rp101.800
+Total Price Rp101.800
+Handling and delivery fee Rp13.500
+Other fee(s) Rp3.500
+Harga Khusus discount -Rp41.800
+Other discounts -Rp10.500
+Total payment Rp66.500
+Paid with {pay} Rp66.500
+Distance 2.9 km Dan Ayam), GDC Depok
+Jawa Barat 16412, Indonesia
+Pasaraya Blok M GD B, 7th Floor, Kebayoran
+Baru, DKI Jakarta Indonesia 12160
+Handling and delivery fee Rp13.500
+Discount on handling and delivery fee -Rp10.500
+Total handling and delivery fee Rp3.000
+"""
+
+
+def test_gofood_total_after_discount():
+    """Bukan 'Total Price' (sebelum diskon) & bukan biaya antar: yang dibayar Rp66.500."""
+    from datetime import date
+
+    from bot.receipt_parser import parse_receipt
+    r = parse_receipt(GOFOOD.format(pay="Cash"))
+    assert r.amount == 66500
+    assert r.date == date(2026, 12, 3)
+    assert r.merchant == "GoFood"
+    assert r.pay_method == "cash"
+    assert r.items == [("Ricebox Sei Campur Reguler ×2", 101800.0)]       # alamat/kode pos bukan item
+    r = parse_receipt(GOFOOD.format(pay="GoPay"))
+    assert r.amount == 66500 and r.pay_method == "noncash" and r.bank == "GoPay"
+
+
+def test_supermarket_discount_keeps_total():
+    from bot.receipt_parser import parse_receipt
+    txt = """INDOMARET
+JL. MARGONDA RAYA 10 DEPOK
+SUSU UHT 1L 2 x 18.500 37.000
+ROTI TAWAR 15.000
+HARGA JUAL : 52.000
+DISKON : 5.000
+TOTAL : 47.000
+TUNAI : 50.000
+KEMBALI : 3.000"""
+    r = parse_receipt(txt)
+    assert r.amount == 47000 and r.pay_method == "cash"

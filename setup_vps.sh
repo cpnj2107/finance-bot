@@ -335,12 +335,72 @@ Unit=financebot-update.service
 WantedBy=multi-user.target
 UNIT
 
+# bot tambahan (instance): kode sama, data & .env di /opt/finance-bot-inst/NAMA  (financebot tambah NAMA)
+INST_ROOT="/opt/finance-bot-inst"
+cat > /etc/systemd/system/financebot@.service <<UNIT
+[Unit]
+Description=Finance Bot tambahan: %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$APP_USER
+Group=$APP_USER
+WorkingDirectory=$INST_ROOT/%i
+ExecStart=$APP_DIR/.venv/bin/python -m bot.main
+Restart=always
+RestartSec=10
+RestartPreventExitStatus=3 4
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=$APP_DIR
+Environment=FINANCEBOT_ENV=$INST_ROOT/%i/.env
+Environment=MPLCONFIGDIR=$INST_ROOT/%i/data/.cache/matplotlib
+Environment=XDG_CACHE_HOME=$INST_ROOT/%i/data/.cache
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$INST_ROOT/%i/data $INST_ROOT/%i/backups
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/financebot-backup@.service <<UNIT
+[Unit]
+Description=Backup database Finance Bot tambahan: %i
+
+[Service]
+Type=oneshot
+User=$APP_USER
+ExecStart=$APP_DIR/scripts/backup.sh $INST_ROOT/%i
+UNIT
+cat > /etc/systemd/system/financebot-backup@.timer <<UNIT
+[Unit]
+Description=Backup harian Finance Bot tambahan: %i
+
+[Timer]
+OnCalendar=*-*-* 02:40:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+
 ln -sf "$APP_DIR/scripts/financebot.sh" /usr/local/bin/financebot
 systemctl daemon-reload
 systemctl enable -q financebot.service financebot-backup.timer financebot-update.timer financebot-update.path
 log_size=$(stat -c %s "$APP_DIR/data/bot.log" 2>/dev/null || echo 0)
 systemctl restart financebot.service
 systemctl start financebot-backup.timer financebot-update.timer financebot-update.path
+# bot tambahan ikut dijalankan ulang dengan kode baru
+for inst in "$INST_ROOT"/*/; do
+  iname="$(basename "$inst")"
+  if [[ -f "$inst/.env" ]] && systemctl is-enabled -q "financebot@$iname" 2>/dev/null; then
+    systemctl restart "financebot@$iname" || true
+  fi
+done
 
 # ----------------------------------------------------------------------------- 8. cek hasil
 info "Menunggu bot menyala…"

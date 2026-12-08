@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Keuangan</title>
-<meta name="theme-color" content="#2370cd">
+<title>{{APP_NAME}}</title>
+<meta name="theme-color" content="{{APP_COLOR}}">
 <meta name="description" content="Asisten keuangan pribadi: catat, scan struk, dan pantau pengeluaran.">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/static/icons/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Keuangan">
+<meta name="apple-mobile-web-app-title" content="{{APP_NAME}}">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -20,7 +20,7 @@
 <div class="login" id="login" hidden>
   <div class="login-card card">
     <img src="/static/icons/icon-192.png" alt="" width="56" height="56">
-    <h1>Keuangan</h1>
+    <h1>{{APP_NAME}}</h1>
     <p class="sub" id="loginSub">Memeriksa…</p>
     <form id="loginPass" hidden autocomplete="on">
       <input type="text" name="username" value="keuangan" autocomplete="username" hidden>
@@ -44,7 +44,7 @@
 <!-- ============================================================ APP -->
 <div id="app" hidden>
   <nav class="nav" id="nav" aria-label="Menu utama">
-    <div class="brand"><img src="/static/icons/icon-192.png" alt="" width="28" height="28"> Keuangan</div>
+    <div class="brand"><img src="/static/icons/icon-192.png" alt="" width="28" height="28"> {{APP_NAME}}</div>
     <button data-view="home" aria-current="page"><span class="ni">🏠</span><span>Beranda</span></button>
     <button data-view="tx"><span class="ni">📋</span><span>Transaksi</span></button>
     <button data-view="add" class="fab"><span class="ni">＋</span><span>Catat</span></button>

@@ -724,6 +724,10 @@ async def cmd_update(update: Update, ctx):
     flag = config.DB_PATH.parent / "update.request"
     import os as _os
 
+    if _os.getenv("FINANCEBOT_ENV"):  # bot tambahan: diperbarui bersama bot utama
+        return await reply(update, "🔄 Bot ini diperbarui otomatis bersama bot utama (cek tiap 15 menit).\n"
+                                   f"Versi sekarang: {config.app_version()}")
+
     if not _os.path.exists("/etc/systemd/system/financebot-update.path"):
         return await reply(update, "Auto-update hanya tersedia bila bot dipasang di VPS dengan setup_vps.sh.\n"
                                    "Di Windows, update dengan mengekstrak zip versi baru lalu menjalankan ulang bot.")

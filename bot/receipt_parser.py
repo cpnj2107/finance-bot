@@ -42,13 +42,15 @@ KNOWN_MERCHANTS = [
     "Fore Coffee", "Point Coffee", "Chatime", "Mixue", "McDonald's", "KFC", "Burger King", "Pizza Hut",
     "Domino's", "HokBen", "Solaria", "Richeese", "A&W", "Wendy's", "J.CO", "Breadtalk", "Roti O", "Holland Bakery",
     "Pertamina", "Shell", "BP AKR", "Vivo", "PLN", "Telkomsel", "IndiHome", "Tokopedia", "Shopee", "Lazada",
-    "Blibli", "Traveloka", "Tiket.com", "Grab", "Gojek", "XXI", "CGV", "Cinepolis", "Mie Gacoan", "Bakmi GM",
+    "Blibli", "Traveloka", "Tiket.com", "GoFood", "GrabFood", "ShopeeFood", "GoMart", "GrabMart", "GoSend",
+    "GoRide", "GoCar", "GrabBike", "GrabCar", "Maxim", "inDrive", "Grab", "Gojek", "XXI", "CGV", "Cinepolis", "Mie Gacoan", "Bakmi GM",
     "Sate Khas Senayan", "Warunk Upnormal", "Es Teh Indonesia", "Haus!", "Tomoro Coffee",
 ]
 
 TOTAL_KEYS = [
     # (pola, bobot) – semakin besar semakin diprioritaskan
     (r"grand\s*total", 100),
+    (r"total\s*(?:paid|payment)|amount\s*paid|total\s*yang\s*dibayar|total\s*dibayar", 99),
     (r"total\s*(?:yang\s*)?(?:harus\s*)?(?:di)?bayar(?:kan)?", 98),
     (r"total\s*pembayaran", 97),
     (r"total\s*tagihan", 96),
@@ -95,7 +97,8 @@ INVOICE_HINTS = re.compile(r"invoice|faktur|tagihan|bill\s*to|jatuh\s*tempo|due\
 SKIP_MERCHANT_LINE = re.compile(
     r"^\W*$|jl\.?|jalan|telp|tel\.|phone|npwp|kasir|cashier|no\.?\s*\d|struk|receipt|www\.|http|@|"
     r"tanggal|date|jam|time|\d{2}[/:-]\d{2}|kota|kab\.?|kec\.?|rt\s*\d|blok|ruko|selamat|welcome|"
-    r"transfer|berhasil|bukti|invoice|faktur|kwitansi|terima kasih",
+    r"transfer|berhasil|bukti|invoice|faktur|kwitansi|terima kasih|transaction|order\s*id|^hi\b|halo|"
+    r"\b(?:senin|selasa|rabu|kamis|jumat|sabtu|minggu|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
     re.I,
 )
 
@@ -183,6 +186,10 @@ def find_total(lines: list[str]) -> tuple[float | None, str, float]:
             if EXCLUDE_KEYS.search(before + low[m.start(): m.end()]) and weight < 95:
                 break
             if EXCLUDE_KEYS.search(low) and weight < 90 and not re.search(r"total", low):
+                break
+            # "Total handling fee", "Total diskon", "Total PPN" bukan total belanja
+            if weight < 95 and re.search(r"total\b.*\b(?:fee|biaya|ongkir|diskon|discount|potongan|ppn|pajak|tax|hemat|"
+                                         r"item|qty|berat|weight)", low):
                 break
             vals = _money_values(ln[m.end():]) or _money_values(ln)
             if not vals and i + 1 < n and not EXCLUDE_KEYS.search(lines[i + 1]):
@@ -429,24 +436,38 @@ def find_fee(lines: list[str]) -> float:
     return 0.0
 
 
+ADDRESS_RX = re.compile(r"\bindonesia\b|jakarta|jawa\s|kota\s|kab\.|kec\.|\bjl\.|jalan\s|\bblok\b|\bruko\b|\brt\s*\d|"
+                        r"\brw\s*\d|kelurahan|kecamatan|provinsi", re.I)
+
+
 def find_items(lines: list[str], total: float | None) -> list[tuple[str, float]]:
     items = []
     for ln in lines:
         if EXCLUDE_KEYS.search(ln) or re.search(r"total|jumlah|bayar|tanggal|date|harga\s*jual|subtotal|grand", ln, re.I):
             continue
+        if ADDRESS_RX.search(ln):
+            continue
         m = re.match(r"^(.*?[A-Za-z]{3,}.*?)\s+(?:\d+\s*[xX@]\s*[\d.,]+\s+)?((?:rp\.?\s*)?[\d.,]{3,})\s*$", ln, re.I)
         if not m:
+            continue
+        # angka polos 5 digit di akhir baris tanpa "Rp" biasanya kode pos / kode barang
+        if re.fullmatch(r"\d{5}", m.group(2).strip()):
             continue
         vals = _money_values(m.group(2))
         if not vals:
             continue
         v = vals[-1]
-        if total and v > total:
+        if total and v > total and not re.search(r"diskon|discount|potongan|promo|voucher", "\n".join(lines), re.I):
             continue
-        name = re.sub(r"\s+\d+\s*$", "", m.group(1)).strip(" .:-")
+        name = re.sub(r"\s*@\s*(?:rp\.?\s*)?[\d.,]+\s*$", "", m.group(1), flags=re.I)   # "@Rp50.900"
+        name = re.sub(r"\s+\d+\s*$", "", name).strip(" .:-")
         name = re.sub(r"\s+\w?\s*[xX@]\s*[\d.,]+$", "", name)
-        if 2 < len(name) <= 40:
-            items.append((name.title(), v))
+        qty = re.match(r"^(\d{1,3})\s*[xX]?\s+(?=\S*[A-Za-z])", name)                     # "2 Ricebox" / "2x Ricebox"
+        if qty:
+            name = f"{name[qty.end():].strip()} ×{qty.group(1)}" if qty.group(1) != "1" else name[qty.end():].strip()
+        name = re.sub(r"^\[[^\]]{1,6}\]\s*", "", name)                                      # "[GM] Ricebox"
+        if 2 < len(name) <= 48:
+            items.append((name[:40].title() if name.isupper() else name[:40], v))
     return items[:25]
 
 
@@ -468,11 +489,20 @@ def cross_check(lines: list[str], total: float, items: list[tuple[str, float]]):
     change = _line_value(lines, r"kembali|kembalian|change")
     if cash and change is not None and cash > change:
         sources["tunai − kembalian"] = round(cash - change, 2)
-    sub = _line_value(lines, r"harga\s*jual|sub\s*-?\s*total|total\s*belanja", r"grand")
-    if sub:
-        sources["subtotal/harga jual"] = sub
-    if len(items) >= 2:
-        sources["jumlah item"] = round(sum(v for _, v in items), 2)
+    paid = _line_value(lines, r"paid\s*with|dibayar\s*(?:dengan|pakai|via)|bayar\s*(?:pakai|dengan|via)|"
+                              r"metode\s*pembayaran|payment\s*method")
+    if paid:
+        sources["baris pembayaran"] = paid
+    # ada diskon / ongkir / biaya layanan -> subtotal & jumlah item memang berbeda dari total yang dibayar
+    adjusted = any(re.search(r"diskon|discount|potongan|promo|voucher|hemat|cashback|ongkir|ongkos\s*kirim|delivery|"
+                             r"handling|biaya\s*(?:layanan|pengiriman|penanganan|kemasan|lain)|service\s*fee|other\s*fee|"
+                             r"packaging|asuransi", ln, re.I) and _money_values(ln) for ln in lines)
+    if not adjusted:
+        sub = _line_value(lines, r"harga\s*jual|sub\s*-?\s*total|total\s*belanja", r"grand")
+        if sub:
+            sources["subtotal/harga jual"] = sub
+        if len(items) >= 2:
+            sources["jumlah item"] = round(sum(v for _, v in items), 2)
     if not sources:
         return total, 0.0, None
 

@@ -446,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._static(path.lstrip("/"))
                 if path.startswith("/static/icons/"):
                     from .icons import png
-                    data = png(path.rsplit("/", 1)[-1])
+                    data = png(path.rsplit("/", 1)[-1], config.WEB_APP_COLOR)
                     if data:
                         return self._send(200, data, "image/png", cache="public, max-age=604800")
                     return self._send(404, b"not found", "text/plain")
@@ -561,8 +561,12 @@ class Handler(BaseHTTPRequestHandler):
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/manifest+json"):
             ctype += "; charset=utf-8"
         extra = {"Service-Worker-Allowed": "/"} if name == "sw.js" else None
+        body = f.read_bytes()
+        if name in ("app.html", "manifest.webmanifest"):   # nama & warna per bot
+            body = (body.decode().replace("{{APP_NAME}}", _html_attr(config.WEB_APP_NAME))
+                    .replace("{{APP_COLOR}}", config.WEB_APP_COLOR)).encode()
         # aset diperiksa ulang tiap dimuat (ETag-lite lewat no-cache) agar update langsung terlihat
-        self._send(200, f.read_bytes(), ctype, extra, cache="no-cache")
+        self._send(200, body, ctype, extra, cache="no-cache")
 
     def _receipt(self, uid: int, q: dict):
         t = self.db.get_tx(int(q.get("id", 0) or 0), uid)
@@ -573,6 +577,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, b"not found", "text/plain")
         ctype = "application/pdf" if f.suffix.lower() == ".pdf" else "image/jpeg"
         self._send(200, f.read_bytes(), ctype, cache="private, max-age=3600")
+
+
+def _html_attr(s: str) -> str:
+    """Aman untuk HTML maupun JSON (manifest): buang karakter khusus."""
+    return re.sub(r"[<>&\"'\\]", "", s)
 
 
 def resolve_receipt(stored: str, uid: int) -> Path:

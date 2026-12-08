@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Backup database Finance Bot (aman dijalankan saat bot sedang berjalan).
 # Hasil: backups/finance-YYYYMMDD-HHMM.db.gz, backup lebih dari KEEP_DAYS hari dihapus.
+# Pakai: backup.sh            -> bot utama
+#        backup.sh FOLDER     -> bot tambahan (mis. /opt/finance-bot-inst/crabby)
 set -euo pipefail
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_DIR="$(cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
 KEEP_DAYS="${KEEP_DAYS:-14}"
 cd "$APP_DIR"
 
