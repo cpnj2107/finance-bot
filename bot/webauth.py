@@ -109,9 +109,12 @@ def login_passcode(db: DB, passcode: str, ip: str, device: str) -> tuple[int | N
     if not users:
         return None, "Belum ada pengguna. Kirim /start ke bot di Telegram terlebih dahulu."
     if check_passcode(passcode):
+        from .book import book_uid
+        ids = [u["id"] for u in users]
+        first = next((i for i in config.ALLOWED_USER_ID_LIST if i in ids), ids[0])   # urutan di .env, bukan urutan DB
         _notify_async(users, f"🔓 Ada yang masuk ke aplikasi web {html.escape(config.WEB_APP_NAME)}.\nPerangkat: {html.escape(device[:80]) or '-'}\n"
                              "Bukan Anda? Kirim /keluarweb lalu ganti passcode di VPS: <code>sudo financebot passcode</code>")
-        return users[0]["id"], ""
+        return book_uid(first), ""
     now = time.time()
     with _lock:
         _fails = _recent(_fails) + [now]
@@ -215,7 +218,10 @@ def session_user(db: DB, token: str | None) -> int | None:
     if not token or len(token) > 100:
         return None
     row = db.q1("SELECT user_id FROM web_sessions WHERE token_hash=? AND expires > datetime('now')", (_h(token),))
-    return row["user_id"] if row else None
+    if not row:
+        return None
+    from .book import book_uid
+    return book_uid(row["user_id"])   # sesi lama milik anggota -> buku bersama
 
 
 def end_session(db: DB, token: str | None):

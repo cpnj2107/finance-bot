@@ -4,7 +4,7 @@ from __future__ import annotations
 from telegram import Update
 
 from . import config
-from .handlers import db, guard, reply
+from .handlers import _uid, db, guard, reply
 
 
 @guard
@@ -29,7 +29,7 @@ async def cmd_dashboard(update: Update, ctx):
 
 @guard
 async def cmd_keluarweb(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     n = db.q1("SELECT COUNT(*) n FROM web_sessions WHERE user_id=?", (uid,))["n"]
     db.run("DELETE FROM web_sessions WHERE user_id=?", (uid,))
     await reply(update, f"🔒 {n} sesi aplikasi web diakhiri. Semua perangkat harus masuk ulang dengan kode baru.")

@@ -16,9 +16,13 @@ except ImportError:  # dotenv opsional
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-ALLOWED_USER_IDS = {
-    int(x) for x in os.getenv("ALLOWED_USER_IDS", "").replace(" ", "").split(",") if x
-}
+ALLOWED_USER_ID_LIST: list[int] = []          # urutan dipertahankan: ID pertama = pemilik buku
+for _x in os.getenv("ALLOWED_USER_IDS", "").replace(" ", "").split(","):
+    if _x.isdigit() and int(_x) not in ALLOWED_USER_ID_LIST:
+        ALLOWED_USER_ID_LIST.append(int(_x))
+ALLOWED_USER_IDS = set(ALLOWED_USER_ID_LIST)
+# Buku bersama: semua ID di ALLOWED_USER_IDS mencatat ke buku milik ID pertama (lihat bot/book.py)
+SHARED_BOOK = os.getenv("SHARED_BOOK", "1").strip().lower() not in ("0", "false", "no", "off")
 DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "data" / "finance.db"))
 RECEIPT_DIR = Path(os.getenv("RECEIPT_DIR", BASE_DIR / "data" / "receipts"))
 TIMEZONE = os.getenv("TIMEZONE", "Asia/Jakarta")

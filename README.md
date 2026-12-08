@@ -151,6 +151,12 @@ Keamanan: kode login hanya dikirim ke ID Telegram di `ALLOWED_USER_IDS`, passcod
 cookie `HttpOnly`/`Secure`/`SameSite=Strict`, perlindungan CSRF, CSP ketat, batas percobaan kode, dan aplikasinya
 sendiri hanya mendengarkan `127.0.0.1` (yang terbuka ke internet hanya Caddy/HTTPS).
 
+### 👨‍👩‍👧 Buku bersama (suami/istri/keluarga)
+
+Semua ID di `ALLOWED_USER_IDS` otomatis mencatat ke **satu buku** milik **ID pertama** di daftar itu.
+Saldo, budget, laporan, dan aplikasi web jadi sama untuk semua anggota, dan setiap transaksi menyimpan siapa yang mencatat (✍️).
+Data yang terlanjur dicatat anggota di bukunya sendiri digabung otomatis saat bot menyala. Untuk buku terpisah per orang, isi `SHARED_BOOK=0` di `.env`.
+
 ### 👥 Beberapa bot keuangan sekaligus (VPS)
 
 Satu VPS bisa menjalankan beberapa bot dengan token Telegram, database, backup, passcode, dan subdomain masing-masing.

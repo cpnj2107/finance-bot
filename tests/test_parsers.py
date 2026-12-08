@@ -151,3 +151,30 @@ TUNAI : 50.000
 KEMBALI : 3.000"""
     r = parse_receipt(txt)
     assert r.amount == 47000 and r.pay_method == "cash"
+
+
+def test_bulk_list_from_notes():
+    """Daftar disalin dari aplikasi Catatan: tanda centang, judul bagian, tanggal tanpa tahun."""
+    import os
+    import tempfile
+    from datetime import date
+
+    from bot.db import DB
+    from bot.text_parser import parse_message
+    db = DB(tempfile.mktemp(suffix=".db"))
+    db.ensure_user(1, "x", 1)
+    txt = """Pengeluaran :
+- [x] Tgl 1 februari bayar 1 vas bunga anggrek ultah kantor 01 3.002.500 ke mba sari
+✅ Tgl 27 januari uang buka duka pak budi 1.102.500 ke sari
+2. Tgl 13 januari setoran ke toko 1 (andi) 5.002.500
+Pemasukan :
+• tgl 5 januari pembayaran proyek 20.000.000
+27 jan 2025 kado 150rb"""
+    ps = parse_message(db, 1, txt)
+    got = [(p.type, p.amount, p.date.month, p.date.day) for p in ps]
+    assert got == [("expense", 3002500, 2, 1), ("expense", 1102500, 1, 27), ("expense", 5002500, 1, 13),
+                   ("income", 20000000, 1, 5), ("income", 150000, 1, 27)]
+    assert ps[0].category_name == "Sosial & Donasi" and ps[1].category_name == "Sosial & Donasi"
+    assert ps[-1].date == date(2025, 1, 27)                 # tahun tidak terbaca sebagai nominal
+    assert not ps[0].note.startswith("[") and "Tgl" not in ps[0].note
+    os.environ.pop("X", None)

@@ -306,7 +306,8 @@ def meta(db: DB, uid: int) -> dict:
 def _visible_users(db: DB):
     users = db.all_users()
     if config.ALLOWED_USER_IDS:
-        users = [u for u in users if u["id"] in config.ALLOWED_USER_IDS]
+        order = {i: n for n, i in enumerate(config.ALLOWED_USER_ID_LIST)}
+        users = sorted([u for u in users if u["id"] in config.ALLOWED_USER_IDS], key=lambda u: order[u["id"]])
     return users
 
 
@@ -483,6 +484,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not uid:
                     time.sleep(1)
                     return self._json({"error": "Kode salah atau kedaluwarsa."}, 401)
+                from .book import book_uid
+                uid = book_uid(uid)
                 token = webauth.create_session(self.db, uid, self.headers.get("User-Agent", ""))
                 return self._json({"ok": True}, extra={
                     "Set-Cookie": self._cookie(token, config.WEB_SESSION_DAYS * 86400)})

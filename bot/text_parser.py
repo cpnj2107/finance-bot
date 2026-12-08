@@ -8,6 +8,9 @@ Contoh yang dipahami:
     bensin 50k tgl 3/12
     tf 1jt bca ke dana          (transfer antar dompet)
     pindah 200rb dari bca > tunai
+
+Banyak baris sekaligus (mis. disalin dari catatan HP) juga bisa, termasuk tanda daftar
+("- [x]", "✅", "•", "1.") dan judul bagian "Pengeluaran :" / "Pemasukan :".
 """
 from __future__ import annotations
 
@@ -45,21 +48,28 @@ def _clean(s: str) -> str:
     return s
 
 
-def parse_line(db: DB, user_id: int, line: str) -> ParsedTx | None:
-    raw = line.strip()
+# penanda daftar di awal baris: "- [x] ", "✅ ", "• ", "1. ", "10) ", "☑️ "
+LIST_MARKER = re.compile(r"^\s*(?:[-*•◦▪‣·–—]\s+)?(?:\[[ xX✓✔]?\]\s*)?(?:[✅✔✓☑☐☒❌✖]\ufe0f?\s*)?(?:\d{1,3}[.)]\s+)?")
+SECTION_RE = re.compile(r"^\s*(pemasukan|pendapatan|income|masuk|terima|pengeluaran|expense|keluar|belanja|biaya)"
+                        r"(?:\s+[\w ]{0,30})?\s*:?\s*$", re.I)
+
+
+def parse_line(db: DB, user_id: int, line: str, default_type: str | None = None) -> ParsedTx | None:
+    raw = LIST_MARKER.sub("", line, count=1).strip()
     if not raw:
         return None
+    signed = raw[:1] in "+-"
 
-    amount, span = parse_amount(raw)
+    # tanggal dulu, supaya tahun ("27 jan 2026") tidak terbaca sebagai nominal
+    d, body = parse_date_text(raw)
+    amount, span = parse_amount(body)
     if amount is None or amount <= 0:
         return None
-    rest = raw[: span[0]] + " " + raw[span[1]:]
+    rest = body[: span[0]] + " " + body[span[1]:]
+    d = d or today()
 
     tags = re.findall(r"#(\w+)", rest)
     rest = re.sub(r"#\w+", " ", rest)
-
-    d, rest = parse_date_text(rest)
-    d = d or today()
 
     # ---- transfer antar dompet
     if TRANSFER_RE.match(rest):
@@ -85,7 +95,7 @@ def parse_line(db: DB, user_id: int, line: str) -> ParsedTx | None:
     if not acc:
         acc = db.default_account(user_id)
 
-    type_ = guess_type(raw)
+    type_ = default_type if (default_type and not signed) else guess_type(raw)
     note = _clean(rest)
     note = re.sub(r"^(rp\.?)\s*", "", note, flags=re.I)
 
@@ -113,8 +123,14 @@ def parse_line(db: DB, user_id: int, line: str) -> ParsedTx | None:
 
 def parse_message(db: DB, user_id: int, text: str) -> list[ParsedTx]:
     out = []
+    section = None   # judul "Pengeluaran :" / "Pemasukan :" berlaku untuk baris-baris di bawahnya
     for line in re.split(r"[\n;]+", text):
-        p = parse_line(db, user_id, line)
+        m = SECTION_RE.match(LIST_MARKER.sub("", line, count=1))
+        if m:
+            word = m.group(1).lower()
+            section = "income" if word in ("pemasukan", "pendapatan", "income", "masuk", "terima") else "expense"
+            continue
+        p = parse_line(db, user_id, line, section)
         if p:
             out.append(p)
     return out

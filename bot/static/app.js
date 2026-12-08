@@ -311,7 +311,7 @@ const Tx = {
       return `<div class="day"><div class="day-h"><span>${dd.toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric" })}</span><span class="num">${net > 0 ? "+" : ""}${fmtRp(net)}</span></div>` +
         g.items.map(t => `<button class="txi" data-id="${t.id}">
           <span class="ic">${t.type === "transfer" ? "🔁" : esc(t.icon || "•")}</span>
-          <span class="mid"><b>${esc(t.note || "-")}</b><small>${t.type === "transfer" ? "Transfer · " + esc(t.account) + " → " + esc(t.to_account) : esc(t.category || "-") + " · " + esc(t.account || "-")}${src[t.source] ? " · " + src[t.source] : ""}</small></span>
+          <span class="mid"><b>${esc(t.note || "-")}</b><small>${t.type === "transfer" ? "Transfer · " + esc(t.account) + " → " + esc(t.to_account) : esc(t.category || "-") + " · " + esc(t.account || "-")}${src[t.source] ? " · " + src[t.source] : ""}${t.by ? " · ✍️ " + esc(t.by.split(" ")[0]) : ""}</small></span>
           <span class="num amt-${t.type}">${t.type === "income" ? "+" : t.type === "expense" ? "−" : ""}${fmtRp(t.amount)}</span></button>`).join("") + "</div>";
     }).join("");
     $("#moreBtn").hidden = !this.more;

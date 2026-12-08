@@ -20,6 +20,7 @@ from .db import DB, next_occurrence
 from .exporter import export_csv, export_excel, parse_statement
 from .ocr import extract_text
 from .receipt_parser import parse_receipt
+from .book import ACTOR, book_uid, members
 from .text_parser import parse_message
 from .utils import (NAMA_BULAN, esc, parse_amount, parse_date_text, period_range, progress_bar, rupiah,
                     today)
@@ -89,9 +90,18 @@ def guard(fn):
                     f"⛔ Akses ditolak. ID Telegram Anda: <code>{u.id}</code>\n"
                     "Tambahkan ID ini ke ALLOWED_USER_IDS di file .env.", parse_mode=HTML)
             return
-        db.ensure_user(u.id, u.full_name, update.effective_chat.id)
+        book = book_uid(u.id)
+        db.ensure_user(u.id, u.full_name, update.effective_chat.id, with_defaults=(book == u.id))
+        if book != u.id and not db.user(book):
+            db.ensure_user(book, "", None)   # pemilik buku belum pernah /start
+        ACTOR.set(u.id)
         return await fn(update, ctx, *a, **kw)
     return wrapper
+
+
+def _uid(update: Update) -> int:
+    """ID buku keuangan untuk pengguna ini (buku bersama: milik ID pertama di ALLOWED_USER_IDS)."""
+    return book_uid(update.effective_user.id)
 
 
 async def reply(update: Update, text: str, kb=None, **kw):
@@ -121,6 +131,8 @@ def tx_card(t) -> str:
         lines.append(f"Pihak   : {esc(t['merchant'])}")
     if t["ref_no"]:
         lines.append(f"No. ref : <code>{esc(t['ref_no'])}</code>")
+    if "by_name" in t.keys() and t["by_name"]:
+        lines.append(f"Dicatat : {esc(t['by_name'])}")
     return "\n".join(lines)
 
 
@@ -200,7 +212,7 @@ async def cmd_help(update: Update, ctx):
 
 @guard
 async def cmd_saldo(update: Update, ctx):
-    await reply(update, reports.balance_text(db, update.effective_user.id))
+    await reply(update, reports.balance_text(db, _uid(update)))
 
 
 def _period_kb(prefix: str) -> K:
@@ -211,7 +223,7 @@ def _period_kb(prefix: str) -> K:
 
 @guard
 async def cmd_laporan(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     p = (_args(ctx) or ["bulan"])[0]
     s, e, label = period_range(p)
     await reply(update, reports.summary_text(db, uid, s, e, label), _period_kb("rp"))
@@ -219,7 +231,7 @@ async def cmd_laporan(update: Update, ctx):
 
 @guard
 async def cmd_grafik(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     p = (_args(ctx) or ["bulan"])[0]
     await send_charts(update, uid, p)
 
@@ -244,12 +256,12 @@ async def send_charts(update: Update, uid: int, p: str):
 
 @guard
 async def cmd_insight(update: Update, ctx):
-    await reply(update, reports.insights(db, update.effective_user.id))
+    await reply(update, reports.insights(db, _uid(update)))
 
 
 @guard
 async def cmd_riwayat(update: Update, ctx):
-    await send_history(update, update.effective_user.id, 0)
+    await send_history(update, _uid(update), 0)
 
 
 async def send_history(update: Update, uid: int, page: int, search: str | None = None, edit=False):
@@ -296,12 +308,12 @@ async def cmd_cari(update: Update, ctx):
     q = " ".join(_args(ctx)).strip()
     if not q:
         return await reply(update, "Contoh: <code>/cari kopi</code>")
-    await send_history(update, update.effective_user.id, 0, search=q)
+    await send_history(update, _uid(update), 0, search=q)
 
 
 @guard
 async def cmd_hapus(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if a and a[0].lstrip("#").isdigit():
         tx_id = int(a[0].lstrip("#"))
@@ -319,7 +331,7 @@ async def cmd_hapus(update: Update, ctx):
 
 @guard
 async def cmd_undo(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     last = db.last_tx(uid)
     if not last:
         return await reply(update, "Belum ada transaksi.")
@@ -335,7 +347,7 @@ KINDS = {"tunai": "cash", "cash": "cash", "bank": "bank", "rekening": "bank", "e
 
 @guard
 async def cmd_dompet(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if not a:
         return await reply(update, reports.balance_text(db, uid) +
@@ -389,7 +401,7 @@ async def cmd_dompet(update: Update, ctx):
 # ---------------------------------------------------------------- budget
 @guard
 async def cmd_budget(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if not a:
         return await reply(update, reports.budget_text(db, uid))
@@ -421,7 +433,7 @@ async def cmd_budget(update: Update, ctx):
 # ---------------------------------------------------------------- kategori
 @guard
 async def cmd_kategori(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if a and a[0].lower() == "tambah" and len(a) > 1:
         name = a[1]
@@ -452,7 +464,7 @@ async def cmd_kategori(update: Update, ctx):
 # ---------------------------------------------------------------- target tabungan
 @guard
 async def cmd_target(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if a and a[0].lower() in ("tambah", "baru") and len(a) > 2:
         text = " ".join(a[1:])
@@ -498,7 +510,7 @@ async def cmd_target(update: Update, ctx):
 
 # ---------------------------------------------------------------- hutang / piutang
 async def _debt_add(update: Update, ctx, kind: str):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if not a:
         return await send_debts(update, uid)
@@ -561,7 +573,7 @@ async def send_debts(update: Update, uid: int):
 
 @guard
 async def cmd_bayar(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if len(a) < 1 or not a[0].lstrip("#").isdigit():
         return await reply(update, "Contoh: <code>/bayar 3 100rb @bca</code> (tanpa nominal = lunas)")
@@ -600,7 +612,7 @@ FREQS = {"harian": "harian", "mingguan": "mingguan", "bulanan": "bulanan", "tahu
 
 @guard
 async def cmd_rutin(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     if a and a[0].lower() == "hapus" and len(a) > 1 and a[1].isdigit():
         db.delete_recurring(int(a[1]), uid)
@@ -644,7 +656,7 @@ async def cmd_rutin(update: Update, ctx):
 # ---------------------------------------------------------------- export / backup
 @guard
 async def cmd_export(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     p = (_args(ctx) or ["tahun"])[0]
     s, e, label = period_range(p)
     data = await asyncio.to_thread(export_excel, db, uid, s, e)
@@ -656,7 +668,7 @@ async def cmd_export(update: Update, ctx):
 
 @guard
 async def cmd_csv(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     p = (_args(ctx) or ["tahun"])[0]
     s, e, label = period_range(p)
     data = export_csv(db, uid, s, e)
@@ -681,7 +693,7 @@ async def cmd_backup(update: Update, ctx):
 
 @guard
 async def cmd_pengingat(update: Update, ctx):
-    uid = update.effective_user.id
+    uid = _uid(update)
     a = _args(ctx)
     on = not (a and a[0].lower() in ("off", "mati", "0"))
     db.set_reminder(uid, on)
@@ -745,7 +757,7 @@ MENU_MAP = {
 
 @guard
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
+    uid = _uid(update)
     text = update.effective_message.text.strip()
 
     # tombol menu
@@ -777,14 +789,15 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         lines = [f"✅ <b>{len(parsed)} transaksi tercatat</b>", ""]
         for p in parsed:
             sign = "+" if p.type == "income" else "−" if p.type == "expense" else "⇄"
-            lines.append(f"{p.category_icon} {esc(p.note)} {sign}{rupiah(p.amount)} · {esc(p.category_name)}")
+            tgl = "" if p.date == today() else f"{p.date:%d/%m/%y} · "
+            lines.append(f"{p.category_icon} {tgl}{esc(p.note)} {sign}{rupiah(p.amount)} · {esc(p.category_name)}")
         lines.append(f"\nΣ keluar {rupiah(tot_e)} · masuk {rupiah(tot_i)}")
         lines.append("Edit lewat /riwayat bila perlu.")
         await reply(update, "\n".join(lines))
 
 
 async def handle_await(update: Update, ctx, awaiting: tuple, text: str):
-    uid = update.effective_user.id
+    uid = _uid(update)
     kind, target, ident, field = awaiting  # kind: 'tx'|'pending'
     if field == "amount":
         val, _ = parse_amount(text)
@@ -882,7 +895,7 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return await status.edit_text(f"❌ Gagal membaca dokumen: {esc(str(e))[:200]}")
 
     r = parse_receipt(ocr.text)
-    uid = update.effective_user.id
+    uid = _uid(update)
     caption = (msg.caption or "").strip()
 
     if not r.amount:
@@ -988,7 +1001,7 @@ def pending_kb(key: str) -> K:
 
 
 async def show_pending(update: Update, ctx, key: str, new=False):
-    uid = update.effective_user.id
+    uid = _uid(update)
     p = ctx.user_data.get("pending", {}).get(key)
     if not p:
         return
@@ -1000,7 +1013,7 @@ async def show_pending(update: Update, ctx, key: str, new=False):
 
 
 async def handle_statement(update: Update, ctx, data: bytes, fname: str):
-    uid = update.effective_user.id
+    uid = _uid(update)
     try:
         rows = await asyncio.to_thread(parse_statement, db, uid, data, fname)
     except Exception as e:  # noqa: BLE001
@@ -1043,7 +1056,7 @@ def import_kb(key):
 @guard
 async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    uid = update.effective_user.id
+    uid = _uid(update)
     data = q.data or ""
     parts = data.split(":")
     act = parts[0]
@@ -1241,8 +1254,9 @@ async def job_recurring(ctx: ContextTypes.DEFAULT_TYPE):
         while d <= t:
             tx_id = db.add_tx(r["user_id"], r["type"], r["amount"], category_id=r["category_id"],
                               account_id=r["account_id"], date_=d, note=r["note"], source="recurring")
-            u = db.user(r["user_id"])
-            if u and u["chat_id"]:
+            for u in members(db, r["user_id"]):
+                if not u["chat_id"]:
+                    continue
                 try:
                     await ctx.bot.send_message(u["chat_id"], "🔁 Transaksi rutin dicatat otomatis:\n\n" +
                                                tx_card(db.get_tx(tx_id)), parse_mode=HTML,
@@ -1258,7 +1272,7 @@ async def job_daily(ctx: ContextTypes.DEFAULT_TYPE):
     for u in db.all_users():
         if not u["reminder_on"] or not u["chat_id"]:
             continue
-        uid = u["id"]
+        uid = book_uid(u["id"])
         tot = db.totals(uid, t, t)
         lines = [f"🌙 <b>Rekap hari ini ({t:%d/%m})</b>"]
         if tot["count"] == 0:
@@ -1292,8 +1306,8 @@ async def job_monthly(ctx: ContextTypes.DEFAULT_TYPE):
         s, e, label = period_range("bulanlalu", t)
         try:
             await ctx.bot.send_message(u["chat_id"], "📅 <b>Laporan bulan lalu</b>\n\n" +
-                                       reports.summary_text(db, u["id"], s, e, label), parse_mode=HTML)
-            img = reports.chart_category(db, u["id"], s, e, label)
+                                       reports.summary_text(db, book_uid(u["id"]), s, e, label), parse_mode=HTML)
+            img = reports.chart_category(db, book_uid(u["id"]), s, e, label)
             if img:
                 await ctx.bot.send_photo(u["chat_id"], img)
         except Exception as e:  # noqa: BLE001

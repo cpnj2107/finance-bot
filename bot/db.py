@@ -157,7 +157,9 @@ DEFAULT_CATEGORIES = [
      "konser,karaoke,gym,fitness,hobi,potong rambut,barbershop,salon,skincare,kosmetik,baju,pakaian,sepatu,"
      "shopee,tokopedia,lazada,blibli,tiktok shop,zalora,uniqlo,h&m,erigo"),
     ("Sosial & Donasi", "expense", "🤲",
-     "sedekah,infaq,infak,zakat,donasi,sumbangan,kondangan,kado,hadiah,amplop,arisan,kolekte,persembahan,perpuluhan"),
+     "sedekah,infaq,infak,zakat,donasi,sumbangan,kondangan,kado,hadiah,amplop,arisan,kolekte,persembahan,perpuluhan,"
+     "ultah,ulang tahun,wedding,weeding,nikahan,pernikahan,resepsi,lamaran,duka,berduka,takziah,melayat,lelayu,"
+     "karangan bunga,bunga papan,bunga duka,bunga ucapan,parsel,hampers"),
     ("Biaya Admin", "expense", "🏦",
      "admin,adm,biaya adm,biaya admin,biaya transfer,fee,materai,meterai,potongan,pajak,denda"),
     ("Hutang & Piutang", "expense", "🤝", "bayar hutang,cicil hutang,pinjaman,pinjam,paylater,kredivo,akulaku,spaylater"),
@@ -183,6 +185,29 @@ class DB:
         self.lock = threading.RLock()
         self.conn.executescript(SCHEMA)
         self.conn.commit()
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(transactions)")}
+        if "entered_by" not in cols:  # siapa yang mencatat (buku bersama)
+            self.conn.execute("ALTER TABLE transactions ADD COLUMN entered_by INTEGER")
+            self.conn.commit()
+        self._sync_default_keywords()
+
+    def _sync_default_keywords(self):
+        """Tambahkan kata kunci bawaan versi baru ke kategori bawaan milik pengguna yang sudah ada."""
+        try:
+            with self.lock:
+                rows = self.conn.execute("SELECT id, name, type, keywords FROM categories").fetchall()
+                defaults = {(n, t): kw for n, t, _, kw in DEFAULT_CATEGORIES}
+                for r in rows:
+                    kw = defaults.get((r["name"], r["type"]))
+                    if not kw:
+                        continue
+                    have = [k for k in (r["keywords"] or "").split(",") if k]
+                    add = [k for k in kw.split(",") if k and k not in have]
+                    if add:
+                        self.conn.execute("UPDATE categories SET keywords=? WHERE id=?", (",".join(have + add), r["id"]))
+                self.conn.commit()
+        except sqlite3.Error:
+            pass
 
     @contextmanager
     def tx(self):
@@ -208,14 +233,19 @@ class DB:
             return cur.lastrowid
 
     # ------------------------------------------------------------ users
-    def ensure_user(self, user_id: int, name: str, chat_id: int) -> bool:
-        """Buat user + data default bila belum ada. Return True jika user baru."""
+    def ensure_user(self, user_id: int, name: str, chat_id: int | None, with_defaults: bool = True) -> bool:
+        """Buat user + data default bila belum ada. Return True jika user baru.
+
+        with_defaults=False: anggota buku bersama (kategori & dompet memakai milik pemilik buku)."""
         row = self.q1("SELECT id FROM users WHERE id=?", (user_id,))
         if row:
-            self.run("UPDATE users SET name=?, chat_id=? WHERE id=?", (name, chat_id, user_id))
+            if chat_id is not None:
+                self.run("UPDATE users SET name=?, chat_id=? WHERE id=?", (name, chat_id, user_id))
             return False
         with self.tx() as c:
             c.execute("INSERT INTO users(id,name,chat_id) VALUES(?,?,?)", (user_id, name, chat_id))
+            if not with_defaults:
+                return True
             for n, t, ic, kw in DEFAULT_CATEGORIES:
                 c.execute(
                     "INSERT OR IGNORE INTO categories(user_id,name,type,icon,keywords) VALUES(?,?,?,?,?)",
@@ -361,23 +391,27 @@ class DB:
     # ------------------------------------------------------------ transactions
     def add_tx(self, user_id: int, type_: str, amount: float, *, category_id=None, account_id=None,
                to_account_id=None, date_: date | None = None, note="", merchant="", source="manual",
-               receipt_path=None, image_hash=None, ref_no=None, raw_text=None) -> int:
+               receipt_path=None, image_hash=None, ref_no=None, raw_text=None, entered_by=None) -> int:
+        from .book import ACTOR
         from .utils import today
 
         d = (date_ or today()).isoformat()
         return self.run(
             """INSERT INTO transactions(user_id,type,amount,category_id,account_id,to_account_id,date,note,
-               merchant,source,receipt_path,image_hash,ref_no,raw_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               merchant,source,receipt_path,image_hash,ref_no,raw_text,entered_by)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (user_id, type_, abs(amount), category_id, account_id, to_account_id, d, note, merchant, source,
-             receipt_path, image_hash, ref_no, raw_text),
+             receipt_path, image_hash, ref_no, raw_text, entered_by if entered_by is not None else ACTOR.get()),
         )
 
     def get_tx(self, tx_id: int, user_id: int | None = None):
-        sql = """SELECT t.*, c.name cat_name, c.icon cat_icon, a.name acc_name, b.name to_acc_name
+        sql = """SELECT t.*, c.name cat_name, c.icon cat_icon, a.name acc_name, b.name to_acc_name,
+                        CASE WHEN t.entered_by IS NOT NULL AND t.entered_by != t.user_id THEN ub.name END by_name
                  FROM transactions t
                  LEFT JOIN categories c ON c.id=t.category_id
                  LEFT JOIN accounts a ON a.id=t.account_id
                  LEFT JOIN accounts b ON b.id=t.to_account_id
+                 LEFT JOIN users ub ON ub.id=t.entered_by
                  WHERE t.id=?"""
         params = [tx_id]
         if user_id is not None:
@@ -404,11 +438,13 @@ class DB:
     def list_tx(self, user_id: int, start: date | None = None, end: date | None = None, limit: int = 20,
                 offset: int = 0, search: str | None = None, type_: str | None = None,
                 category_id: int | None = None, account_id: int | None = None):
-        sql = """SELECT t.*, c.name cat_name, c.icon cat_icon, a.name acc_name, b.name to_acc_name
+        sql = """SELECT t.*, c.name cat_name, c.icon cat_icon, a.name acc_name, b.name to_acc_name,
+                        CASE WHEN t.entered_by IS NOT NULL AND t.entered_by != t.user_id THEN ub.name END by_name
                  FROM transactions t
                  LEFT JOIN categories c ON c.id=t.category_id
                  LEFT JOIN accounts a ON a.id=t.account_id
                  LEFT JOIN accounts b ON b.id=t.to_account_id
+                 LEFT JOIN users ub ON ub.id=t.entered_by
                  WHERE t.user_id=?"""
         p: list = [user_id]
         if start:

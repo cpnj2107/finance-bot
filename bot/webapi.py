@@ -86,7 +86,8 @@ def tx_json(t) -> dict:
             "merchant": t["merchant"], "category_id": t["category_id"], "category": t["cat_name"], "icon": t["cat_icon"],
             "account_id": t["account_id"], "account": t["acc_name"], "to_account_id": t["to_account_id"],
             "to_account": t["to_acc_name"], "source": t["source"], "ref_no": t["ref_no"],
-            "has_receipt": bool(t["receipt_path"])}
+            "has_receipt": bool(t["receipt_path"]),
+            "by": t["by_name"] if "by_name" in t.keys() else None}
 
 
 def _after_write(db: DB, uid: int, tx_id: int) -> dict:

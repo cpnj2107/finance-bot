@@ -129,12 +129,13 @@ def parse_date_text(text: str, base: date | None = None) -> tuple[date | None, s
         m = re.search(pat, t, re.I)
         if m:
             return fn(m), (t[: m.start()] + t[m.end():]).strip()
-    m = re.search(r"\b(?:tgl\s*)?(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", t, re.I)
+    pre = r"\b(?:(?:tgl|tanggal)\.?\s*)?"
+    m = re.search(pre + r"(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", t, re.I)
     if m:
         d = _safe_date(m.group(3), m.group(2), m.group(1), base)
         if d:
             return d, (t[: m.start()] + t[m.end():]).strip()
-    m = re.search(r"\b(?:tgl\s*)?(\d{1,2})\s+([a-z]{3,9})(?:\s+(\d{4}))?\b", t, re.I)
+    m = re.search(pre + r"(\d{1,2})\s+([a-z]{3,9})\.?(?:\s+(\d{4}))?\b", t, re.I)
     if m and m.group(2).lower() in BULAN:
         d = _safe_date(m.group(3), BULAN[m.group(2).lower()], m.group(1), base)
         if d:
@@ -144,10 +145,14 @@ def parse_date_text(text: str, base: date | None = None) -> tuple[date | None, s
 
 def _safe_date(y, mth, d, base: date) -> date | None:
     try:
+        no_year = not y
         y = int(y) if y else base.year
         if y < 100:
             y += 2000
         res = date(y, int(mth), int(d))
+        # tanpa tahun & jatuh jauh di masa depan (mis. Januari mengetik "27 desember") -> tahun lalu
+        if no_year and res > base + timedelta(days=60):
+            res = date(y - 1, int(mth), int(d)) if not (int(mth) == 2 and int(d) == 29) else res
         return res
     except (ValueError, TypeError):
         return None

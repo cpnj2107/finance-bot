@@ -158,6 +158,14 @@ def main():
 
     from . import web
 
+    from .book import merge_members
+
+    try:
+        n = merge_members(h.db)
+        if n:
+            log.info("Buku bersama aktif: %d transaksi anggota digabung ke buku pemilik", n)
+    except Exception:  # noqa: BLE001
+        log.exception("Gagal menggabungkan data buku bersama")
     web.start(h.db)
     delay = 10
     while True:
