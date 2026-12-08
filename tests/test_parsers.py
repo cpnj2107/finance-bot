@@ -235,3 +235,19 @@ def test_email_receipts():
     assert (m.amount, m.fee, m.bank, m.merchant) == (111716, 1000, "Mandiri", "Tokopedia")
     b = parse_receipt(BCA_QRIS)
     assert (b.amount, b.bank, b.date) == (28085, "BCA", date(2026, 12, 8))
+
+
+def test_merchant_carrisatsbn_makan(tmp_path):
+    """Merchant QRIS CARRISATSBN dikenali sebagai Makan & Minum (juga untuk database lama lewat sinkron)."""
+    from bot.categorizer import categorize
+    from bot.db import DB
+    db = DB(tmp_path / "f.db")
+    db.ensure_user(1, "A", 1)
+    for text in ("Pembayaran QRIS CARRISATSBN", "carrisatsbn 35rb", "Carrisa TSBN"):
+        cat, conf, kw = categorize(db, 1, text, "expense")
+        assert cat["name"] == "Makan & Minum", text
+    # database lama: kata kunci baru ditambahkan saat bot dinyalakan ulang
+    db.conn.execute("UPDATE categories SET keywords='makan' WHERE name='Makan & Minum'")
+    db.conn.commit()
+    db2 = DB(tmp_path / "f.db")
+    assert categorize(db2, 1, "QRIS CARRISATSBN", "expense")[0]["name"] == "Makan & Minum"

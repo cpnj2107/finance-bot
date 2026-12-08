@@ -129,7 +129,8 @@ DEFAULT_CATEGORIES = [
      "makan,minum,sarapan,lunch,dinner,makan siang,makan malam,nasi,bakso,mie,mi ayam,soto,sate,ayam,kopi,coffee,"
      "kafe,cafe,resto,restoran,warteg,warung,padang,gofood,grabfood,shopeefood,starbucks,janji jiwa,kopi kenangan,"
      "fore,mcd,mcdonald,kfc,burger,pizza,hokben,solaria,richeese,chatime,mixue,es teh,jajan,snack,cemilan,gorengan,"
-     "roti,martabak,seblak,boba,teh,juice,jus,food,beverage,bakery,dimsum,geprek,pecel,gudeg,angkringan"),
+     "roti,martabak,seblak,boba,teh,juice,jus,food,beverage,bakery,dimsum,geprek,pecel,gudeg,angkringan,"
+     "carrisatsbn,carrisa tsbn"),
     ("Belanja Harian", "expense", "🛒",
      "belanja,indomaret,alfamart,alfamidi,superindo,hypermart,giant,transmart,lotte,carrefour,hero,sayur,"
      "beras,minyak,telur,gula,sabun,sampo,shampoo,deterjen,odol,pasta gigi,tisu,galon,aqua,gas,lpg,pasar,"
