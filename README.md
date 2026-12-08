@@ -115,6 +115,7 @@ whiskas 60rb /hewan               ← paksa kategori
 | `/kategori tambah Hewan pengeluaran 🐱`, `/kategori kata Hewan whiskas,pasir` | Kategori |
 | `/export bulan`, `/csv`, `/backup` | Export & backup |
 | `/pengingat off` | Matikan rekap harian |
+| Tombol menu: ✍️ Catat · 📷 Scan · 👛 Saldo · 📊 Laporan · 📜 Riwayat · ☰ Menu | Selalu tampil di bawah kolom chat |
 | `/dashboard` · `/keluarweb` | Alamat aplikasi web · keluarkan semua perangkat |
 | `/versi` · `/update` | Versi aplikasi · cek pembaruan (VPS) |
 
@@ -150,6 +151,12 @@ jalankan ulang bot, lalu ketik `/dashboard` di Telegram untuk mendapatkan alamat
 Keamanan: kode login hanya dikirim ke ID Telegram di `ALLOWED_USER_IDS`, passcode & sesi disimpan sebagai hash,
 cookie `HttpOnly`/`Secure`/`SameSite=Strict`, perlindungan CSRF, CSP ketat, batas percobaan kode, dan aplikasinya
 sendiri hanya mendengarkan `127.0.0.1` (yang terbuka ke internet hanya Caddy/HTTPS).
+
+### 📷 Beberapa foto sekaligus (album)
+
+Pilih sampai 10 foto struk atau screenshot bukti transfer, lalu kirim sekaligus. Bot membacanya berurutan, lalu mengirim **satu ringkasan**
+(nominal, kategori, dompet per foto) dengan tombol **✅ Simpan semua**, **❌ Batal semua**, atau **🔎 Periksa satu per satu**.
+Foto yang ditandai ⚠️ (kemungkinan duplikat) atau yang masih perlu dipilih dompetnya tidak ikut "Simpan semua", dan tampil sebagai kartu sendiri.
 
 ### 📄 Laporan bulanan PDF
 

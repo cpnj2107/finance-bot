@@ -31,12 +31,44 @@ db = DB()
 HTML = ParseMode.HTML
 
 MAIN_KB = ReplyKeyboardMarkup(
-    [["📊 Laporan", "👛 Saldo", "📜 Riwayat"],
-     ["🎯 Budget", "📈 Grafik", "🔍 Insight"],
-     ["🏁 Target", "🤝 Hutang", "❓ Bantuan"]],
+    [["✍️ Catat", "📷 Scan", "👛 Saldo"],
+     ["📊 Laporan", "📜 Riwayat", "☰ Menu"]],
     resize_keyboard=True, is_persistent=True,
     input_field_placeholder="cth: makan siang 25rb  •  kirim foto struk",
 )
+MENU_KB_VERSION = 2
+
+
+def more_menu_kb() -> K:
+    return K([
+        [B("🎯 Budget", callback_data="mn:budget"), B("📈 Grafik", callback_data="mn:grafik"),
+         B("🔍 Insight", callback_data="mn:insight")],
+        [B("🏁 Target", callback_data="mn:target"), B("🤝 Hutang/Piutang", callback_data="mn:hutang"),
+         B("🔁 Rutin", callback_data="mn:rutin")],
+        [B("📄 Laporan PDF", callback_data="mn:laporanpdf"), B("📗 Excel", callback_data="mn:export"),
+         B("🌐 Aplikasi web", callback_data="mn:dashboard")],
+        [B("👛 Dompet", callback_data="mn:dompet"), B("🏷 Kategori", callback_data="mn:kategori"),
+         B("💾 Backup", callback_data="mn:backup")],
+        [B("❓ Bantuan", callback_data="mn:bantuan")],
+    ])
+
+
+CATAT_TEXT = ("✍️ <b>Catat transaksi</b> — cukup ketik di kolom chat:\n"
+              "• <code>makan siang 25rb</code>\n"
+              "• <code>kopi 18rb @gopay kemarin</code>\n"
+              "• <code>+5jt gaji @bca</code>  (pemasukan)\n"
+              "• <code>tf 500rb bca ke gopay</code>  (pindah dana)\n"
+              "• Banyak sekaligus: tulis per baris / tempel daftar dari Catatan HP.\n\n"
+              "Atau pilih jenisnya dulu, lalu ketik keterangan & nominal:")
+CATAT_KB = K([[B("💸 Pengeluaran", callback_data="ct:expense"), B("💰 Pemasukan", callback_data="ct:income"),
+               B("🔁 Pindah dana", callback_data="ct:transfer")]])
+SCAN_TEXT = ("📷 <b>Scan bukti</b>\n"
+             "Kirim <b>foto struk, screenshot bukti transfer/m-banking, atau PDF invoice</b> ke chat ini.\n\n"
+             "• <b>Bisa beberapa sekaligus</b>: pilih hingga 10 foto lalu kirim sebagai album → dibaca berurutan, "
+             "lalu satu ringkasan dengan tombol <b>Simpan semua</b>.\n"
+             "• Top-up e-wallet milik sendiri & transfer ke rekening sendiri dicatat sebagai <b>pindah dana</b>.\n"
+             "• Tips: foto tegak lurus, terang, seluruh struk masuk bingkai.\n"
+             "• Tambahkan keterangan pada foto, mis. <code>@gopay</code>, untuk memilih dompet.")
 
 HELP = """<b>🤖 Asisten Keuangan — Panduan</b>
 
@@ -750,9 +782,11 @@ async def cmd_update(update: Update, ctx):
 
 # ====================================================================== text input
 MENU_MAP = {
+    "✍️ catat": "catat", "📷 scan": "scan", "☰ menu": "menu",
     "📊 laporan": "laporan", "👛 saldo": "saldo", "📜 riwayat": "riwayat", "🎯 budget": "budget",
     "📈 grafik": "grafik", "🔍 insight": "insight", "🏁 target": "target", "🤝 hutang": "hutang", "❓ bantuan": "bantuan",
 }
+QUICK_TYPE_LABEL = {"expense": "💸 pengeluaran", "income": "💰 pemasukan", "transfer": "🔁 pindah dana"}
 
 
 @guard
@@ -762,6 +796,12 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     # tombol menu
     key = MENU_MAP.get(text.lower())
+    if key == "catat":
+        return await reply(update, CATAT_TEXT, CATAT_KB)
+    if key == "scan":
+        return await reply(update, SCAN_TEXT)
+    if key == "menu":
+        return await reply(update, "☰ <b>Menu lainnya</b>", more_menu_kb())
     if key:
         ctx.args = []
         return await {"laporan": cmd_laporan, "saldo": cmd_saldo, "riwayat": cmd_riwayat, "budget": cmd_budget,
@@ -773,7 +813,16 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if awaiting:
         return await handle_await(update, ctx, awaiting, text)
 
+    forced = ctx.user_data.pop("quick_type", None)
+    if forced == "transfer" and not re.match(r"^\s*(tf|transfer|pindah)\b", text, re.I):
+        text = "tf " + text
     parsed = parse_message(db, uid, text)
+    if forced in ("expense", "income"):
+        for p in parsed:
+            if p.type != forced and p.type != "transfer":
+                p.type = forced
+                cat = categorize(db, uid, p.note, forced)[0]
+                p.category_id, p.category_name, p.category_icon = cat["id"], cat["name"], cat["icon"]
     if not parsed:
         return await reply(update, "🤔 Saya tidak menemukan nominal. Contoh: <code>makan siang 25rb</code>\n"
                                    "Atau kirim foto struk. Ketik /bantuan untuk panduan.")
@@ -868,41 +917,57 @@ def choose_account(uid: int, r, caption: str) -> tuple[int | None, dict | None, 
 async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     if msg.photo:
-        file = await msg.photo[-1].get_file()
-        fname, mime = "photo.jpg", "image/jpeg"
+        fobj, fname, mime, size = msg.photo[-1], "photo.jpg", "image/jpeg", msg.photo[-1].file_size
     else:
         doc = msg.document
-        fname, mime = doc.file_name or "file", doc.mime_type or ""
-        if doc.file_size and doc.file_size > 20 * 1024 * 1024:
-            return await reply(update, "File terlalu besar (maks 20MB).")
-        file = await doc.get_file()
-    data = bytes(await file.download_as_bytearray())
+        fobj, fname, mime, size = doc, doc.file_name or "file", doc.mime_type or "", doc.file_size
+    if size and size > 20 * 1024 * 1024:
+        return await reply(update, "File terlalu besar (maks 20MB).")
 
     # file mutasi CSV/XLSX
     if fname.lower().endswith((".csv", ".xlsx", ".xlsm", ".txt")) and "pdf" not in mime:
+        data = bytes(await (await fobj.get_file()).download_as_bytearray())
         return await handle_statement(update, ctx, data, fname)
 
     if not (mime.startswith("image/") or fname.lower().endswith((".pdf", ".jpg", ".jpeg", ".png", ".webp"))
             or mime == "application/pdf"):
         return await reply(update, "Format belum didukung. Kirim foto/JPG/PNG/PDF struk, atau CSV/XLSX mutasi.")
 
+    # beberapa foto sekaligus (album): kumpulkan dulu, baca berurutan, satu ringkasan
+    if msg.media_group_id:
+        return await _album_add(update, ctx, fobj.file_id, fname, mime)
+
     status = await reply(update, "🔍 Membaca dokumen…")
     await msg.chat.send_action("typing")
+    data = bytes(await (await fobj.get_file()).download_as_bytearray())
+    res = await read_document(ctx, _uid(update), update.effective_user.id, data, fname, mime, (msg.caption or "").strip())
+    if res["kind"] == "error":
+        return await status.edit_text(res["msg"], parse_mode=HTML)
+    await status.delete()
+    if res["kind"] == "transfer":
+        text, kb = inbox_card(res["item"])
+        return await reply(update, text, kb)
+    await show_pending(update, ctx, res["key"], new=True)
+
+
+def inbox_card(item) -> tuple[str, K]:
+    from . import inbox
+    text, kb = inbox.card(db, item)
+    return text, K([[B(b["text"], callback_data=b["callback_data"]) for b in row] for row in kb])
+
+
+async def read_document(ctx, uid: int, actor: int, data: bytes, fname: str, mime: str, caption: str = "") -> dict:
+    """Baca satu foto/PDF bukti. Return {"kind": "pending", "key"} | {"kind": "transfer", "item"} |
+    {"kind": "error", "msg"}. Tidak ada yang disimpan sebagai transaksi sebelum dikonfirmasi."""
     try:
         ocr = await asyncio.to_thread(extract_text, data, fname, mime)
     except Exception as e:  # noqa: BLE001
         log.exception("OCR gagal")
-        return await status.edit_text(f"❌ Gagal membaca dokumen: {esc(str(e))[:200]}")
-
+        return {"kind": "error", "msg": f"❌ Gagal membaca dokumen: {esc(str(e))[:200]}"}
     r = parse_receipt(ocr.text)
-    uid = _uid(update)
-    caption = (msg.caption or "").strip()
-
     if not r.amount:
-        await status.edit_text(
-            "😕 Nominal tidak ditemukan pada gambar. Tips: foto lebih dekat, terang, dan tidak miring.\n"
-            "Atau ketik manual, cth: <code>belanja 85rb</code>", parse_mode=HTML)
-        return
+        return {"kind": "error", "msg": "😕 Nominal tidak ditemukan pada gambar. Tips: foto lebih dekat, terang, dan "
+                                        "tidak miring.\nAtau ketik manual, cth: <code>belanja 85rb</code>"}
 
     # simpan file bukti
     folder = config.RECEIPT_DIR / str(uid)
@@ -917,11 +982,8 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         tdraft = inbox.draft_from_receipt(db, uid, r, ocr.text)
         if tdraft:
             tdraft.update(source="ocr", receipt_path=str(path), image_hash=ocr.image_hash)
-            item = inbox.add_item(db, update.effective_user.id, uid, f"photo:{ocr.image_hash}", tdraft)
-            text, kb = inbox.card(db, item)
-            await status.delete()
-            return await reply(update, text, K([[B(b["text"], callback_data=b["callback_data"]) for b in row]
-                                                 for row in kb]))
+            item = inbox.add_item(db, actor, uid, f"photo:{ocr.image_hash}", tdraft)
+            return {"kind": "transfer", "item": item}
 
     type_ = r.direction
     search_text = " ".join([r.merchant, r.memo, caption, " ".join(n for n, _ in r.items[:8])])
@@ -952,13 +1014,257 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     dup = db.find_duplicate(uid, r.amount, pend["date"], ocr.image_hash, r.ref_no or None)
     if dup:
         pend["dup"] = dup["id"]
-    ctx.user_data.setdefault("pending", {})[key] = pend
-    # batasi memori
-    if len(ctx.user_data["pending"]) > 20:
-        for k in list(ctx.user_data["pending"])[:-20]:
-            ctx.user_data["pending"].pop(k, None)
-    await status.delete()
-    await show_pending(update, ctx, key, new=True)
+    pending = ctx.user_data.setdefault("pending", {})
+    pending[key] = pend
+    if len(pending) > 40:   # batasi memori
+        for k in list(pending)[:-40]:
+            pending.pop(k, None)
+    return {"kind": "pending", "key": key}
+
+
+def commit_pending(uid: int, pend: dict) -> tuple[int, str]:
+    """Simpan hasil baca foto (setelah dikonfirmasi). Return (id transaksi, teks tambahan)."""
+    created = ""
+    if pend.get("new_account") and not pend.get("account_id"):
+        na = pend["new_account"]
+        existing = db.account_by_name(uid, na["name"])
+        pend["account_id"] = existing["id"] if existing else db.add_account(uid, na["name"], na["kind"], 0)
+        if not existing:
+            created = (f"\n\n🆕 Dompet <b>{esc(na['name'])}</b> dibuat otomatis (saldo awal Rp0). "
+                       f"Samakan saldonya dengan aplikasi bank: <code>/dompet koreksi {esc(na['name'].replace(' ', '_'))} "
+                       f"SALDO</code>")
+    tx_id = db.add_tx(uid, pend["type"], pend["amount"], category_id=pend["category_id"],
+                      account_id=pend["account_id"], date_=pend["date"], note=pend["note"],
+                      merchant=pend["merchant"], source="ocr", receipt_path=pend["receipt_path"],
+                      image_hash=pend["image_hash"], ref_no=pend["ref_no"] or None,
+                      raw_text=pend["raw_text"])
+    if pend.get("cat_learn") or pend.get("cat_conf", 0) < 0.6:
+        learn_from(db, uid, pend["note"], pend["merchant"], pend["category_id"])
+    extra = ""
+    if pend.get("fee") and pend["type"] == "expense":
+        fee_cat = db.category_by_name(uid, "Biaya Admin", "expense")
+        db.add_tx(uid, "expense", pend["fee"], category_id=fee_cat["id"] if fee_cat else None,
+                  account_id=pend["account_id"], date_=pend["date"], note=f"Biaya admin {pend['note'][:40]}",
+                  source="ocr")
+        extra = f"\n➕ Biaya admin {rupiah(pend['fee'])} ikut dicatat."
+    return tx_id, extra + created
+
+
+# ---------------------------------------------------------------------- album (beberapa foto sekaligus)
+ALBUM_WAIT = 2.5   # detik menunggu foto berikutnya dalam satu album
+
+
+async def _album_add(update: Update, ctx, file_id: str, fname: str, mime: str):
+    gid = update.effective_message.media_group_id
+    albums = ctx.bot_data.setdefault("albums_in", {})
+    al = albums.setdefault(gid, {"files": [], "caption": "", "chat": update.effective_chat.id,
+                                 "user": update.effective_user.id, "uid": _uid(update)})
+    al["files"].append((update.effective_message.message_id, file_id, fname, mime))
+    if update.effective_message.caption:
+        al["caption"] = update.effective_message.caption.strip()
+    for job in ctx.job_queue.get_jobs_by_name(f"album:{gid}"):
+        job.schedule_removal()
+    ctx.job_queue.run_once(_album_process, ALBUM_WAIT, data=gid, name=f"album:{gid}",
+                           chat_id=al["chat"], user_id=al["user"])
+
+
+async def _album_process(ctx):
+    gid = ctx.job.data
+    al = ctx.bot_data.get("albums_in", {}).pop(gid, None)
+    if not al:
+        return
+    ACTOR.set(al["user"])
+    files = sorted(al["files"])[:10]
+    n = len(files)
+    status = await ctx.bot.send_message(al["chat"], f"📚 Membaca {n} dokumen… (0/{n})")
+    results = []
+    for i, (_, file_id, fname, mime) in enumerate(files, start=1):
+        try:
+            data = bytes(await (await ctx.bot.get_file(file_id)).download_as_bytearray())
+            res = await read_document(ctx, al["uid"], al["user"], data, fname, mime, al["caption"])
+        except Exception as e:  # noqa: BLE001
+            log.exception("album: gagal membaca")
+            res = {"kind": "error", "msg": f"❌ {esc(str(e))[:120]}"}
+        results.append(res)
+        if i < n:
+            try:
+                await status.edit_text(f"📚 Membaca {n} dokumen… ({i}/{n})")
+            except Exception:  # noqa: BLE001
+                pass
+    aid = secrets.token_hex(4)
+    ctx.user_data.setdefault("albums", {})[aid] = results
+    text, kb = album_summary(al["uid"], ctx, results, aid)
+    await status.edit_text(text, parse_mode=HTML, reply_markup=kb)
+
+
+def album_summary(uid: int, ctx, results: list, aid: str, done: dict | None = None) -> tuple[str, K | None]:
+    from . import inbox
+    pending = ctx.user_data.get("pending", {})
+    lines, ok_n, tot_exp, tot_inc = [], 0, 0.0, 0.0
+    for i, res in enumerate(results, start=1):
+        if done and i in done:
+            lines.append(f"{i}. {done[i]}")
+            continue
+        if res["kind"] == "error":
+            lines.append(f"{i}. ❌ <i>tidak terbaca</i> — kirim ulang foto ini sendiri atau ketik manual")
+            continue
+        if res["kind"] == "transfer":
+            it = inbox.get_item(db, res["item"]["id"])
+            d = it["draft"]
+            src = inbox._acc_label(db, uid, d, "from")
+            dst = inbox._acc_label(db, uid, d, "to")
+            flag = " ⚠️ <i>mungkin sudah tercatat</i>" if d.get("dup_of") else ""
+            need = "" if "❓" not in src + dst else " — <i>pilih dompet lewat Periksa</i>"
+            lines.append(f"{i}. 🔁 {src} → {dst} <b>{rupiah(d['amount'])}</b> (pindah dana){flag}{need}")
+            if not flag and not need:
+                ok_n += 1
+            continue
+        p = pending.get(res["key"])
+        if not p:
+            lines.append(f"{i}. ⌛ <i>kedaluwarsa</i>")
+            continue
+        cat = db.category(p["category_id"]) if p.get("category_id") else None
+        acc = (p["new_account"]["name"] + " 🆕") if p.get("new_account") else (
+            (db.q1("SELECT name FROM accounts WHERE id=?", (p["account_id"],)) or {"name": "-"})["name"]
+            if p.get("account_id") else "-")
+        sign = "−" if p["type"] == "expense" else "+"
+        flag = f" ⚠️ <i>mungkin duplikat #{p['dup']}</i>" if p.get("dup") else ""
+        lines.append(f"{i}. {'🧾' if p['doc_type'] != 'transfer' else '🏦'} {esc(p['note'][:40])} "
+                     f"<b>{sign}{rupiah(p['amount'])}</b> · {esc(cat['name']) if cat else '-'} · {esc(acc)} · "
+                     f"{p['date']:%d/%m}{flag}")
+        if not flag:
+            ok_n += 1
+            if p["type"] == "expense":
+                tot_exp += p["amount"]
+            else:
+                tot_inc += p["amount"]
+    head = f"📚 <b>{len(results)} dokumen terbaca</b>" if not done else "📚 <b>Hasil album</b>"
+    foot = []
+    if tot_exp:
+        foot.append(f"Total pengeluaran {rupiah(tot_exp)}")
+    if tot_inc:
+        foot.append(f"pemasukan {rupiah(tot_inc)}")
+    text = head + "\n\n" + "\n".join(lines) + ("\n\n" + " · ".join(foot) if foot and not done else "")
+    if done:
+        return text, None
+    rows = []
+    if ok_n:
+        rows.append([B(f"✅ Simpan semua ({ok_n})", callback_data=f"al:ok:{aid}"),
+                     B("❌ Batal semua", callback_data=f"al:no:{aid}")])
+    else:
+        rows.append([B("❌ Batal semua", callback_data=f"al:no:{aid}")])
+    rows.append([B("🔎 Periksa satu per satu", callback_data=f"al:rv:{aid}")])
+    if ok_n < sum(1 for r in results if r["kind"] != "error"):
+        text += "\n\n<i>Yang bertanda ⚠️ atau perlu pilih dompet tidak ikut \"Simpan semua\" — periksa satu per satu.</i>"
+    return text, K(rows)
+
+
+@guard
+async def on_album_cb(update: Update, ctx):
+    from . import inbox
+    q = update.callback_query
+    await q.answer()
+    _, act, aid = q.data.split(":")
+    uid = _uid(update)
+    results = ctx.user_data.get("albums", {}).get(aid)
+    if not results:
+        return await q.edit_message_text("⌛ Data album kedaluwarsa. Kirim ulang fotonya.")
+    pending = ctx.user_data.setdefault("pending", {})
+    if act == "no":
+        for res in results:
+            if res["kind"] == "pending":
+                pending.pop(res["key"], None)
+            elif res["kind"] == "transfer":
+                db.run("UPDATE inbox_items SET status='ignored' WHERE id=? AND status='pending'", (res["item"]["id"],))
+        ctx.user_data["albums"].pop(aid, None)
+        return await q.edit_message_text("❌ Album dibatalkan. Tidak ada yang dicatat.")
+    if act == "rv":
+        await q.edit_message_reply_markup(None)
+        for res in results:
+            if res["kind"] == "pending" and res["key"] in pending:
+                await show_pending(update, ctx, res["key"], new=True)
+            elif res["kind"] == "transfer":
+                it = inbox.get_item(db, res["item"]["id"])
+                if it and it["status"] == "pending":
+                    text, kb = inbox_card(it)
+                    await q.message.reply_text(text, parse_mode=HTML, reply_markup=kb)
+        ctx.user_data["albums"].pop(aid, None)
+        return
+    if act == "ok":
+        done, left = {}, []
+        for i, res in enumerate(results, start=1):
+            if res["kind"] == "pending":
+                p = pending.get(res["key"])
+                if not p or p.get("dup"):
+                    if p:
+                        left.append(res)
+                    continue
+                tx_id, _ = commit_pending(uid, p)
+                pending.pop(res["key"], None)
+                t = db.get_tx(tx_id, uid)
+                sign = "−" if t["type"] == "expense" else "+"
+                done[i] = f"✅ #{tx_id} {esc(t['note'][:40])} {sign}{rupiah(t['amount'])} · {esc(t['cat_name'] or '-')}"
+            elif res["kind"] == "transfer":
+                it = inbox.get_item(db, res["item"]["id"])
+                if not it or it["status"] != "pending" or it["draft"].get("dup_of"):
+                    if it and it["status"] == "pending":
+                        left.append(res)
+                    continue
+                try:
+                    tx_id = inbox.save(db, it, update.effective_user.id)
+                except ValueError:
+                    left.append(res)
+                    continue
+                t = db.get_tx(tx_id, uid)
+                done[i] = f"✅ #{tx_id} 🔁 {esc(t['acc_name'] or '?')} → {esc(t['to_acc_name'] or '?')} {rupiah(t['amount'])}"
+        text, _ = album_summary(uid, ctx, results, aid, done)
+        text += f"\n\n{len(done)} transaksi tersimpan. Ubah lewat /riwayat bila perlu."
+        await q.edit_message_text(text, parse_mode=HTML)
+        ctx.user_data["albums"].pop(aid, None)
+        for res in left:   # yang perlu dicek tampil sebagai kartu masing-masing
+            if res["kind"] == "pending":
+                await show_pending(update, ctx, res["key"], new=True)
+            else:
+                text2, kb = inbox_card(inbox.get_item(db, res["item"]["id"]))
+                await q.message.reply_text(text2, parse_mode=HTML, reply_markup=kb)
+
+
+@guard
+async def on_menu_cb(update: Update, ctx):
+    """Tombol "☰ Menu" (mn:…) dan pilihan jenis di "✍️ Catat" (ct:…)."""
+    q = update.callback_query
+    await q.answer()
+    kind, val = q.data.split(":", 1)
+    if kind == "ct":
+        ctx.user_data["quick_type"] = val
+        hint = {"expense": "makan siang 25rb", "income": "gaji 5jt @bca", "transfer": "500rb bca ke gopay"}[val]
+        return await q.message.reply_text(f"Ketik {QUICK_TYPE_LABEL[val]}, cth: <code>{hint}</code>", parse_mode=HTML)
+    from . import inbox_bot, webcmds
+    fn = {"budget": cmd_budget, "grafik": cmd_grafik, "insight": cmd_insight, "target": cmd_target,
+          "hutang": cmd_hutang, "rutin": cmd_rutin, "export": cmd_export, "dompet": cmd_dompet,
+          "kategori": cmd_kategori, "bantuan": cmd_help, "laporanpdf": inbox_bot.cmd_laporanpdf,
+          "dashboard": webcmds.cmd_dashboard, "backup": inbox_bot.cmd_backup}.get(val)
+    if fn:
+        ctx.args = []
+        await getattr(fn, "__wrapped__", fn)(update, ctx)
+
+
+async def announce_menu(app):
+    """Sekali setelah update: kirim keyboard menu baru ke semua pengguna (tanpa harus /start)."""
+    from . import inbox
+    if inbox.get_setting(db, "menu_kb_version", 0) >= MENU_KB_VERSION:
+        return
+    inbox.set_setting(db, "menu_kb_version", MENU_KB_VERSION)
+    for u in db.all_users():
+        if not u["chat_id"] or (config.ALLOWED_USER_IDS and u["id"] not in config.ALLOWED_USER_IDS):
+            continue
+        try:
+            await app.bot.send_message(u["chat_id"], "✨ <b>Menu baru</b> di bawah kolom chat:\n"
+                                       "✍️ Catat · 📷 Scan · 👛 Saldo · 📊 Laporan · 📜 Riwayat · ☰ Menu\n\n"
+                                       "📷 Sekarang juga bisa kirim <b>beberapa foto struk sekaligus</b> (album).",
+                                       parse_mode=HTML, reply_markup=MAIN_KB)
+        except Exception as e:  # noqa: BLE001
+            log.warning("kirim menu baru gagal: %s", e)
 
 
 def pending_text(uid: int, p: dict) -> str:
@@ -1195,31 +1501,9 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             return await q.message.reply_text("Ketik nominal yang benar:" if parts[2] == "amount" else "Ketik catatan:")
         if act == "ps":
             ctx.user_data["pending"].pop(key, None)
-            created = ""
-            if pend.get("new_account") and not pend.get("account_id"):
-                na = pend["new_account"]
-                existing = db.account_by_name(uid, na["name"])
-                pend["account_id"] = existing["id"] if existing else db.add_account(uid, na["name"], na["kind"], 0)
-                if not existing:
-                    created = (f"\n\n🆕 Dompet <b>{esc(na['name'])}</b> dibuat otomatis (saldo awal Rp0). "
-                               f"Samakan saldonya dengan aplikasi bank: <code>/dompet koreksi {esc(na['name'].replace(' ', '_'))} "
-                               f"SALDO</code>")
-            tx_id = db.add_tx(uid, pend["type"], pend["amount"], category_id=pend["category_id"],
-                              account_id=pend["account_id"], date_=pend["date"], note=pend["note"],
-                              merchant=pend["merchant"], source="ocr", receipt_path=pend["receipt_path"],
-                              image_hash=pend["image_hash"], ref_no=pend["ref_no"] or None,
-                              raw_text=pend["raw_text"])
-            if pend.get("cat_learn") or pend.get("cat_conf", 0) < 0.6:
-                learn_from(db, uid, pend["note"], pend["merchant"], pend["category_id"])
-            extra = ""
-            if pend.get("fee") and pend["type"] == "expense":
-                fee_cat = db.category_by_name(uid, "Biaya Admin", "expense")
-                db.add_tx(uid, "expense", pend["fee"], category_id=fee_cat["id"] if fee_cat else None,
-                          account_id=pend["account_id"], date_=pend["date"], note=f"Biaya admin {pend['note'][:40]}",
-                          source="ocr")
-                extra = f"\n➕ Biaya admin {rupiah(pend['fee'])} ikut dicatat."
+            tx_id, extra = commit_pending(uid, pend)
             t = db.get_tx(tx_id, uid)
-            text = tx_card(t) + extra + created
+            text = tx_card(t) + extra
             if t["type"] == "expense":
                 alert = reports.budget_alert(db, uid, t["category_id"], date.fromisoformat(t["date"]))
                 if alert:

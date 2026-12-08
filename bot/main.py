@@ -68,6 +68,10 @@ async def post_init(app: Application):
     await app.bot.set_my_commands([BotCommand(c, d) for c, d, _ in COMMANDS])
     # jalankan transaksi rutin yang tertunda saat bot mati
     app.job_queue.run_once(h.job_recurring, 5)
+    try:
+        await h.announce_menu(app)
+    except Exception:  # noqa: BLE001
+        log.exception("pengumuman menu gagal")
     log.info("Bot siap. Versi %s", config.app_version())
 
 
@@ -99,6 +103,8 @@ def build_app(request=None) -> Application:
         app.add_handler(CommandHandler(cmd, fn))
     app.add_handler(CallbackQueryHandler(ib.on_inbox_cb, pattern=r"^ibx:"))
     app.add_handler(CallbackQueryHandler(ib.on_restore_cb, pattern=r"^rst:"))
+    app.add_handler(CallbackQueryHandler(h.on_album_cb, pattern=r"^al:"))
+    app.add_handler(CallbackQueryHandler(h.on_menu_cb, pattern=r"^(mn|ct):"))
     app.add_handler(CallbackQueryHandler(h.on_callback))
     app.add_handler(MessageHandler(filters.Document.FileExtension("gz") | filters.Document.FileExtension("db"),
                                    ib.on_backup_file))
