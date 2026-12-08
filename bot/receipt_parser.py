@@ -90,9 +90,15 @@ TRANSFER_HINTS = re.compile(
 )
 INCOMING_HINTS = re.compile(
     r"dana\s*masuk|uang\s*masuk|kamu\s*(?:telah\s*)?menerima|anda\s*(?:telah\s*)?menerima|diterima\s*dari|"
-    r"terima\s*(?:uang|dana)|incoming|received\s*from|kredit\s*masuk|transfer\s*masuk|top\s*up\s*berhasil",
-    re.I,
+    r"terima\s*(?:uang|dana)|incoming|received\s*from|kredit\s*masuk|transfer\s*masuk|top\s*up\s*berhasil|"
+    # mutasi bank: penanda CR = uang masuk (BCA: "TRSF E-BANKING CR", "SWITCHING CR", "500.000,00 CR")
+    r"\b(?:e-?banking|switching|bi-?fast|otomatis|trf|trsf|transfer|setor(?:an)?|kliring|rtgs|skn|bunga)\s+cr\b|"
+    r"\bcr\s+(?:trf|transfer|bi-?fast|switching)\b|\d[\d.,]*\s*cr\b|"
+    r"^\s*kredit\b|mutasi\s*kredit|dana\s*diterima|uang\s*diterima|(?:has\s+been\s+)?credited|setoran\s*tunai",
+    re.I | re.M,
 )
+# penanda DB = uang keluar (mengalahkan kata "masuk"/"diterima" lain di layar mutasi)
+OUTGOING_MARK = re.compile(r"\d[\d.,]*\s*db\b|\b(?:e-?banking|switching|bi-?fast|trsf|trf)\s+db\b", re.I)
 INVOICE_HINTS = re.compile(r"invoice|faktur|tagihan|bill\s*to|jatuh\s*tempo|due\s*date|kwitansi|kuitansi", re.I)
 
 SKIP_MERCHANT_LINE = re.compile(
@@ -540,6 +546,20 @@ def _close(a: float, b: float) -> bool:
     return a > 0 and b > 0 and 0.7 <= a / b <= 1.43
 
 
+def _mutation_sender(lines: list[str]) -> str:
+    """Pengirim di layar mutasi bank: "TRANSFER DR 014 BUDI SANTOSO" atau baris nama setelah "500.000,00 CR"."""
+    for ln in lines:
+        m = re.search(r"\b(?:dari|dr)\.?\s+(?:\d{3}\s+)?([A-Za-z][A-Za-z .']{2,40})$", ln, re.I)
+        if m and not re.search(r"\bbank\b|rekening|mandiri|bca|bri|bni", m.group(1), re.I):
+            return m.group(1).strip().title()
+    for i, ln in enumerate(lines[:-1]):
+        if re.search(r"\d[\d.,]*\s*cr\b", ln, re.I):
+            nxt = lines[i + 1].strip()
+            if re.fullmatch(r"[A-Z][A-Z .']{2,40}", nxt) and 1 <= len(nxt.split()) <= 5:
+                return nxt.title()
+    return ""
+
+
 def cross_check(lines: list[str], total: float, items: list[tuple[str, float]]):
     """Validasi nominal dengan sumber lain di struk yang sama.
 
@@ -616,6 +636,9 @@ def parse_receipt(text: str) -> ReceiptData:
     is_transfer = bool(TRANSFER_HINTS.search(full))
     is_invoice = bool(INVOICE_HINTS.search(full))
     incoming = bool(INCOMING_HINTS.search(full))
+    if incoming and OUTGOING_MARK.search(full) and not re.search(r"\d[\d.,]*\s*cr\b|\s(?:banking|switching|trsf|trf)\s+cr\b",
+                                                                  full, re.I):
+        incoming = False
 
     if (is_transfer or incoming) and not re.search(r"struk|kasir|cashier|qty|harga", full, re.I):
         r.doc_type = "transfer"
@@ -643,6 +666,8 @@ def parse_receipt(text: str) -> ReceiptData:
 
     if r.doc_type == "transfer":
         r.recipient, r.sender = find_party(lines, incoming)
+        if incoming and not r.sender:
+            r.sender = _mutation_sender(lines)
         r.memo = find_memo(lines)
         r.merchant = r.recipient if r.direction == "expense" else r.sender
     else:

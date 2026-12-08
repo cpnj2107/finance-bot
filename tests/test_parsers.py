@@ -2,6 +2,7 @@
 import os
 import tempfile
 from datetime import date, timedelta
+import pytest  # noqa: E402
 
 os.environ.setdefault("DB_PATH", tempfile.mktemp(suffix=".db"))
 os.environ.setdefault("RECEIPT_DIR", tempfile.mkdtemp())
@@ -268,3 +269,26 @@ def test_income_with_affixes(tmp_path):
         assert p.type == typ, text
     p = parse_message(db, 1, "mendapatkan uang 500k")[0]
     assert p.amount == 500000
+
+
+@pytest.mark.parametrize("text,want", [
+    ("m-BCA\nMutasi Rekening\n09/12 TRSF E-BANKING CR\n0912/FTSCY/WS95031\n500.000,00 CR\nBUDI SANTOSO", "income"),
+    ("m-BCA\nMutasi Rekening\n09/12 TRSF E-BANKING DB\n0912/FTFVA/WS95031\n150.000,00 DB\nPLN PREPAID", "expense"),
+    ("KlikBCA\nKredit Rp 1.250.000,00\nKeterangan: SWITCHING CR TRF DARI BANK MANDIRI\nTanggal 09/12/2026", "income"),
+    ("BCA\nBI-FAST CR TRANSFER DR 014 BUDI SANTOSO\nRp 750.000,00\n09/12/2026", "income"),
+    ("myBCA\nTransfer Masuk\nRp 500.000,00\nDari BUDI SANTOSO\nBank BCA\n09 Des 2026 10:15:22 WIB", "income"),
+    ("m-BCA\nTransfer Berhasil\nKe BUDI SANTOSO\nRp 500.000,00\n09/12/2026", "expense"),
+    ("BCA\nPembayaran Kartu Kredit Berhasil\nRp 2.000.000,00\n09/12/2026", "expense"),
+])
+def test_bca_incoming_vs_outgoing(text, want):
+    r = parse_receipt(text)
+    assert r.direction == want
+    if want == "income":
+        assert r.doc_type == "transfer"
+
+
+def test_bca_mutation_sender():
+    r = parse_receipt("m-BCA\nMutasi Rekening\n09/12 TRSF E-BANKING CR\n0912/FTSCY/WS95031\n500.000,00 CR\nBUDI SANTOSO")
+    assert r.sender == "Budi Santoso"
+    r = parse_receipt("BCA\nBI-FAST CR TRANSFER DR 014 BUDI SANTOSO\nRp 750.000,00\n09/12/2026")
+    assert r.sender == "Budi Santoso"
