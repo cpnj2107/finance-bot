@@ -365,3 +365,9 @@ html,body{overscroll-behavior-y:contain}
 #themeSeg{flex-wrap:nowrap}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media print{.nav,.toast,.ptr,.pn-arrow,#v-add,#v-scan,#v-tx,#v-more{display:none!important}}
+.altpick{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.altpick .chip{font-weight:600;padding:4px 10px;border-radius:999px;cursor:pointer}
+.altpick .chip.on{color:var(--ink);border-color:transparent;box-shadow:0 0 0 2px var(--accent,#2370cd)}
+details.items{margin:10px 0;font-size:13px}
+details.items table{width:100%;border-collapse:collapse;margin-top:6px}
+details.items td{padding:3px 0;border-bottom:1px solid var(--ring)}

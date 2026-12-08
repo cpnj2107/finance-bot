@@ -147,6 +147,13 @@ def create_tx(db: DB, uid: int, data: dict) -> dict:
     tx_id = db.add_tx(uid, type_, amount, category_id=cat_id, account_id=acc_id, to_account_id=to_id,
                       date_=d, note=note, **extra)
 
+    if scan and scan.get("items") and type_ != "transfer":
+        from .categorizer import categorize as _cat
+        rows = []
+        for n, v in scan["items"]:
+            c, conf, _ = _cat(db, uid, n, "expense")
+            rows.append((n, v, c["id"] if conf >= 0.5 else cat_id))
+        db.add_items(tx_id, uid, rows)
     # belajar dari koreksi pengguna
     if type_ != "transfer" and data.get("learn") and cat_id:
         learn_from(db, uid, note, extra.get("merchant", ""), cat_id)
@@ -206,7 +213,9 @@ def get_tx(db: DB, uid: int, tx_id: int) -> dict:
     t = db.get_tx(tx_id, uid)
     if not t:
         raise ApiError("Transaksi tidak ditemukan", 404)
-    return {"tx": tx_json(t)}
+    out = tx_json(t)
+    out["items"] = [{"name": i["name"], "qty": i["qty"], "amount": i["amount"]} for i in db.tx_items(tx_id, uid)]
+    return {"tx": out}
 
 
 def quick(db: DB, uid: int, data: dict) -> dict:
@@ -247,7 +256,7 @@ def _take_scan(uid: int, scan_id) -> dict | None:
 
 def scan(db: DB, uid: int, data: bytes, filename: str, mime: str) -> dict:
     from .ocr import extract_text
-    from .receipt_parser import parse_receipt
+    from .receipt_parser import parse_ocr
     from .wallets import choose_account
 
     if not data:
@@ -262,7 +271,7 @@ def scan(db: DB, uid: int, data: bytes, filename: str, mime: str) -> dict:
         ocr = extract_text(data, filename, mime)
     except Exception as e:  # noqa: BLE001
         raise ApiError(f"Gagal membaca dokumen: {e}") from None
-    r = parse_receipt(ocr.text)
+    r = parse_ocr(ocr)
     if not r.amount:
         raise ApiError("Nominal tidak ditemukan. Foto lebih dekat, terang, dan tidak miring, atau catat manual.")
 
@@ -295,6 +304,7 @@ def scan(db: DB, uid: int, data: bytes, filename: str, mime: str) -> dict:
             _scans.pop(k, None)
         _scans[scan_id] = {"uid": uid, "path": str(path), "image_hash": ocr.image_hash, "ref_no": r.ref_no,
                            "raw_text": ocr.text[:4000], "merchant": r.merchant, "bank": r.bank,
+                           "items": [] if r.doc_type == "transfer" else list(r.items),
                            "expires": now + SCAN_TTL}
     return {
         "scan_id": scan_id,
@@ -304,6 +314,7 @@ def scan(db: DB, uid: int, data: bytes, filename: str, mime: str) -> dict:
         "doc_type": r.doc_type, "confidence": r.confidence, "category_confidence": conf, "account_reason": reason,
         "bank": r.bank, "merchant": r.merchant, "ref_no": r.ref_no, "items": r.items[:30], "notes": r.notes,
         "amount_line": r.amount_line, "duplicate_of": dup["id"] if dup else None, "ocr_text": ocr.text[:3000],
+        "alternatives": list(r.alternatives or []),
     }
 
 

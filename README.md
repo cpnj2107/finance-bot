@@ -285,3 +285,26 @@ sudo financebot suara model base # ganti model (base lebih ringan, medium lebih 
 sudo financebot suara off        # matikan
 ```
 
+## Struk belanja berisi banyak barang
+
+- **Rincian barang disimpan** per transaksi. Buka lewat tombol 🧾 Rincian di kartu transaksi, atau dari aplikasi web
+  (ketuk transaksi → "barang di struk").
+- **✂️ Pecah per kategori**: satu struk supermarket bisa dicatat sebagai beberapa transaksi (Makan & Minum,
+  Perawatan Diri, Belanja Harian, …). Jumlahnya selalu sama dengan total struk: barang yang tidak terbaca masuk ke
+  kategori utama, dan bila jumlah barang melebihi total (diskon) dibagi proporsional.
+- **Cek silang total**: bila Sub Total dan baris Pembayaran (mis. "Pembayaran-BCA (DEBIT)") berbeda, bot tidak
+  menebak; muncul tombol untuk memilih angka yang benar.
+- **Foto kecil/buram** (sisi terpendek < 600 px) dibaca dengan beberapa cara sekaligus, lalu total & tanggal
+  ditentukan lewat voting.
+- Kategori baru **🧴 Perawatan Diri** (sabun mandi, sampo, odol, Pepsodent, Lux, Gillette, …) otomatis ditambahkan
+  ke database lama.
+
+## Tanya pakai bahasa biasa
+
+Ketik (atau ucapkan lewat pesan suara) pertanyaan seperti:
+`berapa habis buat kopi bulan ini?` · `pengeluaran istri minggu ini?` · `transaksi terbesar november` ·
+`kategori paling boros bulan lalu?` · `rata-rata belanja per hari bulan ini` · `berapa kali beli bensin bulan ini?` ·
+`berapa hemat tahun ini?` · `saldo gopay?` · `sisa budget makan?` · `transaksi di atas 500 ribu minggu ini`.
+Berbasis aturan (tanpa LLM). Kata yang dicari juga dicocokkan dengan rincian barang di struk belanja.
+Lihat contoh lain dengan /tanya.
+

@@ -37,6 +37,7 @@ COMMANDS = [
     ("laporan", "Ringkasan keuangan [hari|minggu|bulan|tahun]", h.cmd_laporan),
     ("saldo", "Saldo semua dompet", h.cmd_saldo),
     ("riwayat", "Daftar transaksi", h.cmd_riwayat),
+    ("tanya", "Tanya keuangan: berapa habis buat kopi bulan ini?", h.cmd_tanya),
     ("cari", "Cari transaksi", h.cmd_cari),
     ("grafik", "Grafik pengeluaran & tren", h.cmd_grafik),
     ("insight", "Analisis otomatis", h.cmd_insight),

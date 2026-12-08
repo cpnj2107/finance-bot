@@ -269,6 +269,18 @@ const Scan = {
       `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>` +
       (r.items.length ? `<details><summary>${r.items.length} item terbaca</summary><table>${r.items.map(([n, v]) => `<tr><td>${esc(n)}</td><td class="r num">${fmtRp(v)}</td></tr>`).join("")}</table></details>` : "") +
       (r.notes.length ? `<p class="hint">${r.notes.map(esc).join("<br>")}</p>` : "");
+    if (r.alternatives && r.alternatives.length) {
+      const box = document.createElement("div"); box.className = "warnbox altpick";
+      box.innerHTML = "⚠️ Angka total terbaca berbeda. Pilih yang sesuai struk: " +
+        [r.draft.amount].concat(r.alternatives).map(a => `<button type="button" class="chip" data-amt="${a}">${fmtRp(a)}</button>`).join(" ");
+      box.addEventListener("click", e => {
+        const b = e.target.closest("[data-amt]"); if (!b) return;
+        const inp = $("#scanForm").elements.amount; inp.value = fmtInput(+b.dataset.amt);
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        box.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c === b));
+      });
+      $("#scanInfo").prepend(box);
+    }
     $("#scanText").textContent = r.ocr_text || "";
     const d = Object.assign({}, r.draft);
     txForm($("#scanForm"), d, { mode: "scan", onSubmit: async p => {
@@ -327,6 +339,12 @@ const Tx = {
         if (!confirm(`Hapus transaksi ini?\n${t.note} · ${fmtRp(t.amount)}\n\nTindakan ini tidak bisa dibatalkan.`)) return;
         try { await api("/api/tx/" + id, { method: "DELETE" }); $("#editDlg").close(); toast("🗑 Transaksi dihapus", "ok"); App.touch(); this.load(true); }
         catch (e) { toast("❌ " + esc(e.message), "err"); } } });
+    if (t.items && t.items.length) {
+      const det = document.createElement("details"); det.className = "items";
+      det.innerHTML = `<summary>🧾 ${t.items.length} barang di struk</summary><table>${t.items.map(i =>
+        `<tr><td>${esc(i.name)}${i.qty && i.qty !== 1 ? " ×" + i.qty : ""}</td><td class="r num">${fmtRp(i.amount)}</td></tr>`).join("")}</table>`;
+      $("#editForm").insertBefore(det, $("#editForm .actions"));
+    }
     $("#editDlg").showModal();
   },
   init() {

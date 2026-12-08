@@ -122,6 +122,7 @@ class ReceiptData:
     items: list[tuple[str, float]] = field(default_factory=list)
     confidence: float = 0.0
     notes: list[str] = field(default_factory=list)
+    alternatives: list[float] = field(default_factory=list)   # angka total lain yang juga terbaca (perlu dipilih)
 
     @property
     def title(self) -> str:
@@ -484,12 +485,20 @@ def find_items(lines: list[str], total: float | None) -> list[tuple[str, float]]
         if total and v > total and not re.search(r"diskon|discount|potongan|promo|voucher", "\n".join(lines), re.I):
             continue
         name = re.sub(r"\s*@\s*(?:rp\.?\s*)?[\d.,]+\s*$", "", m.group(1), flags=re.I)   # "@Rp50.900"
+        # kolom "QTY HARGA" di struk supermarket: "PEPSODENT PASTA/G 1 14,290" -> nama + jumlah
+        col = re.search(r"\s+(\d{1,3})\s+(?:rp\.?\s*)?\d{1,3}(?:[.,]\d{3})+\s*$", name, re.I)
+        col_qty = None
+        if col:
+            col_qty = int(col.group(1))
+            name = name[:col.start()]
         name = re.sub(r"\s+\d+\s*$", "", name).strip(" .:-")
         name = re.sub(r"\s+\w?\s*[xX@]\s*[\d.,]+$", "", name)
         qty = re.match(r"^(\d{1,3})\s*[xX]?\s+(?=\S*[A-Za-z])", name)                     # "2 Ricebox" / "2x Ricebox"
         if qty:
             name = f"{name[qty.end():].strip()} ×{qty.group(1)}" if qty.group(1) != "1" else name[qty.end():].strip()
         name = re.sub(r"^\[[^\]]{1,6}\]\s*", "", name)                                      # "[GM] Ricebox"
+        if col_qty and col_qty > 1 and "×" not in name:
+            name = f"{name} ×{col_qty}"
         if 2 < len(name) <= 48:
             items.append((name[:40].title() if name.isupper() else name[:40], v))
     return items[:25]
@@ -504,6 +513,33 @@ def _line_value(lines: list[str], rx: str, exclude: str | None = None) -> float 
     return None
 
 
+# nomor kartu yang disamarkan: "1234-56**-****-7890", "1234 56** **** 7890", "123456******7890"
+CARD_RX = re.compile(r"\b\d{4}[-\s]?[\d*xX]{2,4}[-\s]?[*xX]{4}[-\s]?\d{4}\b|\b\d{4,6}[*xX]{4,}\d{4}\b")
+PAYMENT_LINE_RX = re.compile(r"pembayaran|payment|bayar\b|debit|kredit|credit\s*card|qris|edc", re.I)
+
+
+def _payment_line_value(lines: list[str]) -> float | None:
+    """Baris cara bayar di struk ("Pembayaran-BCA (DEBIT) :"); nominalnya sering ada di baris berikutnya,
+    bersama nomor kartu yang disamarkan ("1234-56**-****-7890 151,190")."""
+    for i, ln in enumerate(lines):
+        if not PAYMENT_LINE_RX.search(ln) or re.search(r"total|kembali|change|tunai|cash", ln, re.I):
+            continue
+        vals = _money_values(CARD_RX.sub(" ", ln))
+        if vals:
+            return vals[-1]
+        if i + 1 < len(lines) and not re.search(r"total|kembali|change|tunai|cash", lines[i + 1], re.I):
+            nxt = CARD_RX.sub(" ", lines[i + 1])
+            vals = _money_values(nxt)
+            if vals:
+                return vals[-1]
+    return None
+
+
+def _close(a: float, b: float) -> bool:
+    """Dua angka total yang 'mirip' (salah baca OCR satu-dua digit), bukan angka lain sama sekali."""
+    return a > 0 and b > 0 and 0.7 <= a / b <= 1.43
+
+
 def cross_check(lines: list[str], total: float, items: list[tuple[str, float]]):
     """Validasi nominal dengan sumber lain di struk yang sama.
 
@@ -515,6 +551,8 @@ def cross_check(lines: list[str], total: float, items: list[tuple[str, float]]):
         sources["tunai − kembalian"] = round(cash - change, 2)
     paid = _line_value(lines, r"paid\s*with|dibayar\s*(?:dengan|pakai|via)|bayar\s*(?:pakai|dengan|via)|"
                               r"metode\s*pembayaran|payment\s*method")
+    if not paid:
+        paid = _payment_line_value(lines)
     if paid:
         sources["baris pembayaran"] = paid
     # ada diskon / ongkir / biaya layanan -> subtotal & jumlah item memang berbeda dari total yang dibayar
@@ -543,6 +581,15 @@ def cross_check(lines: list[str], total: float, items: list[tuple[str, float]]):
         else:
             votes.append((v, 1.0, [k]))
     best = max(votes, key=lambda x: x[1])
+    # angka total dari baris lain (bukan jumlah item) yang tidak sepakat -> perlu dipilih pengguna
+    strong = {"total", "baris pembayaran", "subtotal/harga jual", "tunai − kembalian"}
+    alts = [val for val, _w, names in votes
+            if not same(val, best[0]) and set(names) & strong and _close(val, best[0])]
+    if alts:
+        r_alts = [round(a, 2) for a in alts]
+        return best[0], -0.4, ("⚠️ Angka total terbaca berbeda: " +
+                               " vs ".join(rupiah_plain(v) for v in [best[0]] + r_alts) +
+                               ". Pilih yang sesuai struk.", r_alts)
     if same(best[0], total):
         agree = [n for n in best[2] if n != "total"]
         if agree:
@@ -604,7 +651,10 @@ def parse_receipt(text: str) -> ReceiptData:
 
     # validasi silang nominal (tunai-kembalian, subtotal, jumlah item)
     if r.amount and r.doc_type != "transfer":
-        fixed, delta, note = cross_check(lines, r.amount, r.items)
+        res = cross_check(lines, r.amount, r.items)
+        fixed, delta, note = res[0], res[1], res[2]
+        if isinstance(note, tuple):
+            note, r.alternatives = note
         if fixed != r.amount:
             r.amount = fixed
             r.items = find_items(lines, fixed)
@@ -625,3 +675,69 @@ def parse_receipt(text: str) -> ReceiptData:
     if not r.date:
         r.notes.append("Tanggal tidak terbaca, memakai tanggal hari ini")
     return r
+
+
+# ------------------------------------------------------------------ voting antar hasil OCR
+def parse_ocr(res) -> ReceiptData:
+    """Parse hasil OCR. Bila OCR membaca dengan beberapa varian (foto kecil/buram), nominal & tanggal
+    ditentukan lewat voting; angka total lain yang sering muncul menjadi pilihan (alternatives)."""
+    base = parse_receipt(res.text)
+    variants = [v for v in (getattr(res, "variants", None) or []) if v and v[0].strip()]
+    low = getattr(res, "low_res", False)
+    if low:
+        w, h = getattr(res, "size", (0, 0))
+        base.notes.append(f"Foto beresolusi rendah ({w}×{h} px). Untuk hasil terbaik, foto struk dari dekat "
+                          "dan kirim sebagai foto biasa (bukan screenshot yang diperkecil).")
+    if len(variants) < 4:
+        return base
+    parsed = [(parse_receipt(t), c) for t, c, _m in variants]
+    votes: dict[float, float] = {}
+    for r, c in parsed:
+        if r.amount:
+            a = round(r.amount, 2)
+            votes[a] = votes.get(a, 0) + 1 + max(0.0, c) / 100
+    if not votes:
+        return base
+    winner = max(votes, key=lambda a: (votes[a], a == base.amount))
+    total_w = sum(votes.values())
+    result = base
+    if base.amount is None or round(base.amount, 2) != winner:
+        cands = [(r, c) for r, c in parsed if r.amount and round(r.amount, 2) == winner]
+        result = max(cands, key=lambda rc: (len(rc[0].items), rc[1]))[0]
+        result.notes = [n for n in result.notes if not n.startswith("Foto beresolusi")] + \
+            [n for n in base.notes if n.startswith("Foto beresolusi")]
+    # tanggal & merchant: ambil yang paling sering terbaca bila hasil terpilih tidak punya
+    if not result.date:
+        dates: dict = {}
+        for r, _c in parsed:
+            if r.date:
+                dates[r.date] = dates.get(r.date, 0) + 1
+        if dates:
+            result.date = max(dates, key=dates.get)
+            result.notes = [n for n in result.notes if not n.startswith("Tanggal tidak terbaca")]
+    if not result.merchant and result.doc_type != "transfer":
+        ms: dict = {}
+        for r, _c in parsed:
+            if r.merchant:
+                ms[r.merchant] = ms.get(r.merchant, 0) + 1
+        if ms:
+            result.merchant = max(ms, key=ms.get)
+    alts = [a for a, wv in sorted(votes.items(), key=lambda kv: -kv[1])
+            if a != winner and wv >= 0.3 * votes[winner] and _close(a, winner)][:2]
+    for a in result.alternatives:
+        if a != winner and a not in alts and _close(a, winner):
+            alts.append(a)
+    share = votes[winner] / total_w
+    result.notes = [n for n in result.notes if not n.startswith("⚠️ Angka total terbaca berbeda")]
+    if alts:
+        result.alternatives = alts[:3]
+        result.notes.append("⚠️ Angka total terbaca berbeda: " +
+                            " vs ".join(rupiah_plain(v) for v in [winner] + alts[:3]) + ". Pilih yang sesuai struk.")
+        result.confidence = min(result.confidence, 0.5)
+    else:
+        result.alternatives = []
+        if share >= 0.6:
+            result.notes.append(f"Nominal dipastikan dari {len(parsed)} kali pembacaan ✔")
+    if low:
+        result.confidence = min(result.confidence, 0.75)
+    return result

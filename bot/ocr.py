@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import io
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -46,6 +47,13 @@ class OCRResult:
     confidence: float
     image_hash: str
     method: str
+    # semua hasil baca (teks, keyakinan, cara) -> nominal & tanggal ditentukan lewat voting (receipt_parser.parse_ocr)
+    variants: list = field(default_factory=list)
+    size: tuple = (0, 0)
+    low_res: bool = False
+
+
+LOW_RES_SIDE = 600   # sisi terpendek < 600 px = foto kecil (screenshot diperkecil, foto dari jauh)
 
 
 def _load(data: bytes) -> np.ndarray:
@@ -121,23 +129,59 @@ def _run(img: np.ndarray, psm: int) -> tuple[str, float]:
     return text, conf
 
 
+def _sharpen(gray: np.ndarray, amount: float = 1.2, sigma: float = 1.5) -> np.ndarray:
+    blur = cv2.GaussianBlur(gray, (0, 0), sigma)
+    return cv2.addWeighted(gray, 1 + amount, blur, -amount, 0)
+
+
+def _lowres_variants(bgr: np.ndarray) -> list[tuple[str, np.ndarray]]:
+    """Varian tambahan untuk foto kecil: diperbesar bertahap (Lanczos) lalu dipertajam."""
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    if g.mean() < 110:
+        g = cv2.bitwise_not(g)
+    w = g.shape[1]
+    s = 1400 / w
+    lanczos = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_LANCZOS4)
+    two = cv2.resize(cv2.resize(g, None, fx=2, fy=2, interpolation=cv2.INTER_LANCZOS4), None,
+                     fx=s / 2, fy=s / 2, interpolation=cv2.INTER_LANCZOS4)
+    two = _sharpen(two, 1.0, 1.5)
+    three = _sharpen(cv2.resize(g, None, fx=3, fy=3, interpolation=cv2.INTER_LANCZOS4))
+    return [("lanczos+tajam", _sharpen(lanczos, 1.5, 2)),
+            ("2tahap+tajam", two),
+            ("2tahap+otsu", cv2.threshold(two, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]),
+            ("3x+tajam", three)]
+
+
 def ocr_image(data: bytes) -> OCRResult:
     bgr = _load(data)
-    best = ("", -1.0, "")
-    for name, img in _variants(bgr):
-        for psm in (4, 6):
-            try:
-                text, conf = _run(img, psm)
-            except pytesseract.TesseractError:
-                continue
-            score = conf + min(len(text), 400) / 40  # utamakan hasil yg panjang & yakin
-            if score > best[1]:
-                best = (text, score, f"{name}/psm{psm}", conf)
-        if best[1] > 92:  # sudah sangat bagus, hemat waktu
-            break
-    text, _, method, *rest = best
-    conf = rest[0] if rest else 0.0
-    return OCRResult(text=text, confidence=conf, image_hash=perceptual_hash(data), method=method)
+    h, w = bgr.shape[:2]
+    low = min(h, w) < LOW_RES_SIDE
+    variants = _variants(bgr) + (_lowres_variants(bgr) if low else [])
+    jobs = [(name, img, psm) for name, img in variants for psm in (4, 6)]
+    results: list[tuple[str, float, str]] = []
+
+    def run(job):
+        name, img, psm = job
+        try:
+            text, conf = _run(img, psm)
+        except pytesseract.TesseractError:
+            return None
+        return text, conf, f"{name}/psm{psm}"
+
+    if low:
+        # foto kecil: baca dengan semua varian (paralel), hasil akhirnya divoting
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            results = [r for r in ex.map(run, jobs) if r]
+    else:
+        for job in jobs:
+            r = run(job)
+            if r:
+                results.append(r)
+                if r[1] + min(len(r[0]), 400) / 40 > 92:   # sudah sangat bagus, hemat waktu
+                    break
+    best = max(results, key=lambda r: r[1] + min(len(r[0]), 400) / 40, default=("", 0.0, ""))
+    return OCRResult(text=best[0], confidence=best[1], image_hash=perceptual_hash(data), method=best[2],
+                     variants=results, size=(w, h), low_res=low)
 
 
 def ocr_pdf(data: bytes) -> OCRResult:

@@ -33,6 +33,18 @@ CREATE TABLE IF NOT EXISTS accounts (
     UNIQUE(user_id, name)
 );
 
+CREATE TABLE IF NOT EXISTS tx_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    qty REAL NOT NULL DEFAULT 1,
+    amount REAL NOT NULL,
+    category_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_tx_items_tx ON tx_items(tx_id);
+CREATE INDEX IF NOT EXISTS idx_tx_items_name ON tx_items(user_id, name);
+
 CREATE TABLE IF NOT EXISTS categories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -130,11 +142,21 @@ DEFAULT_CATEGORIES = [
      "kafe,cafe,resto,restoran,warteg,warung,padang,gofood,grabfood,shopeefood,starbucks,janji jiwa,kopi kenangan,"
      "fore,mcd,mcdonald,kfc,burger,pizza,hokben,solaria,richeese,chatime,mixue,es teh,jajan,snack,cemilan,gorengan,"
      "roti,martabak,seblak,boba,teh,juice,jus,food,beverage,bakery,dimsum,geprek,pecel,gudeg,angkringan,"
-     "carrisatsbn,carrisa tsbn"),
+     "carrisatsbn,carrisa tsbn,milo,kinder,hi lo,hilo,yeos,pronas,abon,kornet,corned,sarden,sardines,kecap,"
+     "saos,saus,sambal,mayones,keju,cheese,yogurt,yakult,ultra milk,indomie,mie sedaap,mi instan,mie instan,"
+     "biskuit,wafer,coklat,chocolate,permen,kacang,keripik,chitato,potato,oreo,pocari,le minerale,teh botol,"
+     "coca cola,sprite,fanta,nescafe,good day,kapal api,la fonte,pasta,spaghetti,sosis,nugget,bango,sirup,"
+     "marjan,frisian flag,dancow,bear brand,susu,cimory,sari roti,tango,beng beng,silverqueen,qtela,sup,sop"),
     ("Belanja Harian", "expense", "🛒",
      "belanja,indomaret,alfamart,alfamidi,superindo,hypermart,giant,transmart,lotte,carrefour,hero,sayur,"
-     "beras,minyak,telur,gula,sabun,sampo,shampoo,deterjen,odol,pasta gigi,tisu,galon,aqua,gas,lpg,pasar,"
+     "beras,minyak,telur,gula,deterjen,detergen,rinso,so klin,soklin,attack,daia,downy,molto,pewangi,sunlight,mama lemon,sabun cuci,super pell,wipol,porstex,baygon,hit,stella,kantong plastik,plastic bag,plastic shop,tisu,tissue,paseo,galon,aqua,gas,lpg,pasar,"
      "groceries,grocery,supermarket,minimarket,toko,sembako"),
+    ("Perawatan Diri", "expense", "🧴",
+     "perawatan diri,sabun mandi,sabun,sampo,shampoo,odol,pasta gigi,sikat gigi,pepsodent,closeup,close up,"
+     "sensodyne,ciptadent,lux,lifebuoy,dettol,giv,nuvo,shinzui,biore,gillette,gillet,cukur,foamy,"
+     "sunsilk,pantene,clear,dove,emeron,head shoulders,deodoran,rexona,ponds,garnier,wardah,citra,vaseline,"
+     "nivea,marina,skincare,kosmetik,lipstik,parfum,gatsby,conditioner,handbody,hand body,lotion,kapas,"
+     "cotton bud,pembalut,softex,charm,laurier,salon,barbershop"),
     ("Transportasi", "expense", "🚗",
      "bensin,pertamax,pertalite,solar,spbu,pertamina,shell,bp akr,vivo,parkir,tol,e-toll,etoll,gojek,goride,"
      "gocar,grab,grabbike,grabcar,maxim,ojek,ojol,taksi,taxi,bluebird,krl,commuter,mrt,lrt,transjakarta,"
@@ -148,11 +170,11 @@ DEFAULT_CATEGORIES = [
      "listrik rumah,cat,semen,laundry,cuci"),
     ("Kesehatan", "expense", "💊",
      "obat,apotek,apotik,kimia farma,k24,century,guardian,dokter,klinik,rumah sakit,rs,puskesmas,vitamin,"
-     "halodoc,alodokter,periksa,lab,gigi,kacamata,optik"),
+     "halodoc,alodokter,periksa,lab,gigi,kacamata,optik,betadine,hansaplast,minyak kayu putih,tolak angin,antangin,promag,paracetamol,panadol,bodrex,mixagrip"),
     ("Pendidikan", "expense", "📚",
      "sekolah,spp,kuliah,ukt,kursus,les,buku,gramedia,alat tulis,atk,seminar,pelatihan,course,udemy,training"),
     ("Keluarga & Anak", "expense", "👨‍👩‍👧",
-     "anak,susu anak,popok,pampers,diaper,mainan,orang tua,ortu,kirim ortu,istri,suami,keluarga,uang saku"),
+     "anak,susu anak,popok,pampers,diaper,mainan,orang tua,ortu,kirim ortu,istri,suami,keluarga,uang saku,promina,sun bubur,cerelac,milna,bubur bayi"),
     ("Hiburan & Gaya Hidup", "expense", "🎮",
      "nonton,bioskop,xxi,cgv,cinepolis,game,steam,top up game,diamond,liburan,wisata,hotel,traveloka,tiket.com,"
      "konser,karaoke,gym,fitness,hobi,potong rambut,barbershop,salon,skincare,kosmetik,baju,pakaian,sepatu,"
@@ -193,7 +215,32 @@ class DB:
         if "entered_by" not in cols:  # siapa yang mencatat (buku bersama)
             self.conn.execute("ALTER TABLE transactions ADD COLUMN entered_by INTEGER")
             self.conn.commit()
+        self._migrate_v2()
         self._sync_default_keywords()
+
+    def _migrate_v2(self):
+        """Sekali jalan: kategori bawaan baru (Perawatan Diri) untuk pengguna lama + pindahkan kata kunci
+        perawatan diri (sabun, sampo, odol, pasta gigi) dari Belanja Harian."""
+        try:
+            if self.conn.execute("PRAGMA user_version").fetchone()[0] >= 2:
+                return
+            with self.lock:
+                owners = [r[0] for r in self.conn.execute(
+                    "SELECT DISTINCT user_id FROM categories WHERE type='expense'").fetchall()]
+                new = [(n, t, ic, kw) for n, t, ic, kw in DEFAULT_CATEGORIES if n == "Perawatan Diri"]
+                for uid in owners:
+                    for n, t, ic, kw in new:
+                        self.conn.execute("INSERT OR IGNORE INTO categories(user_id,name,type,icon,keywords) "
+                                          "VALUES(?,?,?,?,?)", (uid, n, t, ic, kw))
+                moved = {"sabun", "sampo", "shampoo", "odol", "pasta gigi"}
+                for r in self.conn.execute("SELECT id, keywords FROM categories WHERE name='Belanja Harian' "
+                                           "AND type='expense'").fetchall():
+                    kws = [k for k in (r["keywords"] or "").split(",") if k and k.strip() not in moved]
+                    self.conn.execute("UPDATE categories SET keywords=? WHERE id=?", (",".join(kws), r["id"]))
+                self.conn.execute("PRAGMA user_version=2")
+                self.conn.commit()
+        except sqlite3.Error:
+            pass
 
     def _sync_default_keywords(self):
         """Tambahkan kata kunci bawaan versi baru ke kategori bawaan milik pengguna yang sudah ada."""
@@ -431,8 +478,35 @@ class DB:
         cols = ", ".join(f"{k}=?" for k in fields)
         self.run(f"UPDATE transactions SET {cols} WHERE id=?", (*fields.values(), tx_id))
 
+    # ------------------------------------------------------------ rincian barang (struk)
+    def add_items(self, tx_id: int, user_id: int, items) -> int:
+        """items: [(nama, nominal) | (nama, nominal, category_id)]. Jumlah dari akhiran "×2" pada nama."""
+        rows = []
+        for it in items or []:
+            name, amount = str(it[0]).strip(), float(it[1] or 0)
+            if not name or amount <= 0:
+                continue
+            cat = it[2] if len(it) > 2 else None
+            qty = 1.0
+            m = re.search(r"\s*×\s*(\d+(?:[.,]\d+)?)\s*$", name)
+            if m:
+                qty = float(m.group(1).replace(",", "."))
+                name = name[: m.start()].strip()
+            rows.append((tx_id, user_id, name[:60], qty, amount, cat))
+        if rows:
+            with self.tx() as c:
+                c.executemany("INSERT INTO tx_items(tx_id,user_id,name,qty,amount,category_id) VALUES(?,?,?,?,?,?)", rows)
+        return len(rows)
+
+    def tx_items(self, tx_id: int, user_id: int):
+        return self.q("SELECT * FROM tx_items WHERE tx_id=? AND user_id=? ORDER BY id", (tx_id, user_id))
+
+    def item_count(self, tx_id: int) -> int:
+        return self.q1("SELECT COUNT(*) n FROM tx_items WHERE tx_id=?", (tx_id,))["n"]
+
     def delete_tx(self, tx_id: int, user_id: int) -> bool:
         with self.tx() as c:
+            c.execute("DELETE FROM tx_items WHERE tx_id=? AND user_id=?", (tx_id, user_id))
             cur = c.execute("DELETE FROM transactions WHERE id=? AND user_id=?", (tx_id, user_id))
             return cur.rowcount > 0
 

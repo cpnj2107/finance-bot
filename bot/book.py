@@ -93,6 +93,9 @@ def merge_members(db) -> int:
                           (o, m(cat_map, r["category_id"]), m(acc_map, r["account_id"]),
                            m(acc_map, r["to_account_id"]), r["entered_by"] or uid, r["id"]))
                 moved += 1
+            for r in c.execute("SELECT id, category_id FROM tx_items WHERE user_id=?", (uid,)).fetchall():
+                c.execute("UPDATE tx_items SET user_id=?, category_id=? WHERE id=?",
+                          (o, m(cat_map, r["category_id"]), r["id"]))
             for r in c.execute("SELECT id, category_id, account_id FROM recurring WHERE user_id=?", (uid,)).fetchall():
                 c.execute("UPDATE recurring SET user_id=?, category_id=?, account_id=? WHERE id=?",
                           (o, m(cat_map, r["category_id"]), m(acc_map, r["account_id"]), r["id"]))
