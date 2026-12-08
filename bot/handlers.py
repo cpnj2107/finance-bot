@@ -7,6 +7,7 @@ import io
 import logging
 import re
 import secrets
+import time
 from datetime import date, timedelta
 
 from telegram import (InlineKeyboardButton as B, InlineKeyboardMarkup as K, InputFile, ReplyKeyboardMarkup,
@@ -58,7 +59,8 @@ CATAT_TEXT = ("✍️ <b>Catat transaksi</b> — cukup ketik di kolom chat:\n"
               "• <code>kopi 18rb @gopay kemarin</code>\n"
               "• <code>+5jt gaji @bca</code>  (pemasukan)\n"
               "• <code>tf 500rb bca ke gopay</code>  (pindah dana)\n"
-              "• Banyak sekaligus: tulis per baris / tempel daftar dari Catatan HP.\n\n"
+              "• Banyak sekaligus: tulis per baris / tempel daftar dari Catatan HP.\n"
+              "• 🎙️ Atau kirim <b>pesan suara</b>: <i>“makan siang dua puluh lima ribu, parkir lima ribu”</i>\n\n"
               "Atau pilih jenisnya dulu, lalu ketik keterangan & nominal:")
 CATAT_KB = K([[B("💸 Pengeluaran", callback_data="ct:expense"), B("💰 Pemasukan", callback_data="ct:income"),
                B("🔁 Pindah dana", callback_data="ct:transfer")]])
@@ -80,6 +82,7 @@ HELP = """<b>🤖 Asisten Keuangan — Panduan</b>
 • <code>tf 1jt bca ke dana</code>  (pindah saldo antar dompet)
 • Kategori paksa: <code>kopi 20rb /hiburan</code>
 • Banyak sekaligus: tulis per baris.
+• 🎙️ Atau kirim <b>pesan suara</b>, mis. “makan siang dua puluh lima ribu, parkir lima ribu pakai gopay” → bot menampilkan yang terdengar, Anda tekan Simpan.
 
 <b>📸 Catat otomatis</b>
 Kirim <b>foto struk</b>, <b>screenshot bukti transfer</b>, atau <b>PDF invoice</b>. Bot membaca total, tanggal, merchant/penerima, bank, no. referensi, lalu meminta konfirmasi. Duplikat otomatis terdeteksi.
@@ -814,6 +817,15 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return await handle_await(update, ctx, awaiting, text)
 
     forced = ctx.user_data.pop("quick_type", None)
+    parsed = parse_input(uid, text, forced)
+    if not parsed:
+        return await reply(update, "🤔 Saya tidak menemukan nominal. Contoh: <code>makan siang 25rb</code>\n"
+                                   "Atau kirim foto struk. Ketik /bantuan untuk panduan.")
+    await save_parsed(update, uid, parsed)
+
+
+def parse_input(uid: int, text: str, forced: str | None = None) -> list:
+    """Teks bebas -> daftar transaksi. forced: jenis yang dipilih dari tombol ✍️ Catat."""
     if forced == "transfer" and not re.match(r"^\s*(tf|transfer|pindah)\b", text, re.I):
         text = "tf " + text
     parsed = parse_message(db, uid, text)
@@ -823,9 +835,18 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 p.type = forced
                 cat = categorize(db, uid, p.note, forced)[0]
                 p.category_id, p.category_name, p.category_icon = cat["id"], cat["name"], cat["icon"]
-    if not parsed:
-        return await reply(update, "🤔 Saya tidak menemukan nominal. Contoh: <code>makan siang 25rb</code>\n"
-                                   "Atau kirim foto struk. Ketik /bantuan untuk panduan.")
+    return parsed
+
+
+def parsed_line(p) -> str:
+    sign = "+" if p.type == "income" else "−" if p.type == "expense" else "⇄"
+    tgl = "" if p.date == today() else f"{p.date:%d/%m/%y} · "
+    where = (f"{esc(p.account_name)} → {esc(p.to_account_name)}" if p.type == "transfer"
+             else esc(p.category_name) + (f" · {esc(p.account_name)}" if p.account_name else ""))
+    return f"{p.category_icon} {tgl}{esc(p.note)} {sign}{rupiah(p.amount)} · {where}"
+
+
+async def save_parsed(update: Update, uid: int, parsed: list):
     for p in parsed:
         tx_id = db.add_tx(uid, p.type, p.amount, category_id=p.category_id, account_id=p.account_id,
                           to_account_id=p.to_account_id, date_=p.date,
@@ -836,13 +857,113 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         tot_e = sum(p.amount for p in parsed if p.type == "expense")
         tot_i = sum(p.amount for p in parsed if p.type == "income")
         lines = [f"✅ <b>{len(parsed)} transaksi tercatat</b>", ""]
-        for p in parsed:
-            sign = "+" if p.type == "income" else "−" if p.type == "expense" else "⇄"
-            tgl = "" if p.date == today() else f"{p.date:%d/%m/%y} · "
-            lines.append(f"{p.category_icon} {tgl}{esc(p.note)} {sign}{rupiah(p.amount)} · {esc(p.category_name)}")
+        lines += [parsed_line(p) for p in parsed]
         lines.append(f"\nΣ keluar {rupiah(tot_e)} · masuk {rupiah(tot_i)}")
         lines.append("Edit lewat /riwayat bila perlu.")
         await reply(update, "\n".join(lines))
+
+
+# ====================================================================== pesan suara
+VOICE_MAX_SEC = 180
+_SPOKEN_ACC_RX = re.compile(r"\b(?:pakai|pake|pakek|via|lewat|dari|ke|di|dengan|dgn)\s+([A-Za-z][\w-]{2,})\b", re.I)
+
+
+def spoken_accounts(uid: int, line: str) -> str:
+    """"... pakai gopay" / "... dari BCA" -> "@GoPay" bila namanya persis nama dompet (bukan transfer)."""
+    if re.match(r"^\s*(tf|transfer|pindah|pindahkan|mutasi|topup|top up|isi)\b", line, re.I) or "@" in line:
+        return line
+    names = {}
+    for a in db.accounts(uid):
+        n = a["name"].lower()
+        names.setdefault(n, a["name"])
+        names.setdefault(n.split()[0], a["name"])
+
+    def sub(m):
+        acc = names.get(m.group(1).lower())
+        return f"@{acc.replace(' ', '_')}" if acc else m.group(0)
+    return _SPOKEN_ACC_RX.sub(sub, line, count=1)
+
+
+def voice_card(heard: str, parsed: list) -> str:
+    head = f"🎙️ <b>Saya dengar:</b>\n<i>“{esc(heard[:600])}”</i>\n\n"
+    if not parsed:
+        return head + ("🤔 Belum ada <b>nominal</b> yang terdengar. Ulangi dengan menyebut jumlahnya, mis. "
+                       "<i>“makan siang dua puluh lima ribu”</i>, atau tekan ✏️ untuk mengetik.")
+    lines = [head + (f"<b>{len(parsed)} transaksi</b> akan dicatat:" if len(parsed) > 1 else "Akan dicatat:")]
+    lines += [parsed_line(p) for p in parsed]
+    lines.append("\nBenar? Tekan <b>Simpan</b>. Kategori/dompet tetap bisa diubah setelahnya.")
+    return "\n".join(lines)
+
+
+@guard
+async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    from . import spoken, stt
+
+    msg = update.effective_message
+    media = msg.voice or msg.audio or msg.video_note
+    if not media:
+        return
+    if (getattr(media, "duration", 0) or 0) > VOICE_MAX_SEC:
+        return await reply(update, f"🎙️ Pesan suara terlalu panjang (maks {VOICE_MAX_SEC // 60} menit). "
+                                   "Pecah menjadi beberapa pesan ya.")
+    if (media.file_size or 0) > 15 * 1024 * 1024:
+        return await reply(update, "🎙️ File audio terlalu besar (maks 15MB).")
+    status = await reply(update, "🎙️ Mendengarkan…")
+    await msg.chat.send_action("typing")
+    data = bytes(await (await media.get_file()).download_as_bytearray())
+    try:
+        res = await asyncio.to_thread(stt.transcribe, data)
+    except stt.SttUnavailable:
+        return await status.edit_text(
+            "🎙️ Fitur pesan suara belum aktif di server.\n"
+            "Aktifkan sekali saja di VPS: <code>sudo financebot suara</code>", parse_mode=HTML)
+    except stt.SttError as e:
+        return await status.edit_text(f"🎙️ Suara tidak bisa dibaca: {esc(str(e))}", parse_mode=HTML)
+    heard = (res.get("text") or "").strip()
+    if not heard:
+        return await status.edit_text("🎙️ Tidak ada ucapan yang terdengar. Coba lagi lebih dekat ke mikrofon.")
+    uid = _uid(update)
+    lines = [spoken_accounts(uid, ln) for ln in spoken.segments(heard)]
+    forced = ctx.user_data.pop("quick_type", None)
+    parsed = parse_input(uid, "\n".join(lines), forced)
+    store = ctx.user_data.setdefault("voice", {})
+    for old in sorted(store, key=lambda k: store[k].get("t", 0))[:-9]:
+        store.pop(old, None)
+    key = secrets.token_hex(4)
+    store[key] = {"lines": lines, "forced": forced, "heard": heard, "t": time.time()}
+    rows = []
+    if parsed:
+        rows.append([B("✅ Simpan" + (f" ({len(parsed)})" if len(parsed) > 1 else ""), callback_data=f"vc:ok:{key}")])
+    rows.append([B("✏️ Ketik ulang", callback_data=f"vc:ed:{key}"), B("❌ Batal", callback_data=f"vc:no:{key}")])
+    log.info("Pesan suara %.0f dtk -> %d transaksi (%.1f dtk)", res.get("duration", 0), len(parsed), res.get("seconds", 0))
+    await status.edit_text(voice_card(heard, parsed), parse_mode=HTML, reply_markup=K(rows))
+
+
+@guard
+async def on_voice_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    _, action, key = (q.data.split(":") + ["", ""])[:3]
+    item = ctx.user_data.get("voice", {}).pop(key, None)
+    if not item:
+        await q.answer("Sudah diproses atau kedaluwarsa. Kirim ulang pesan suaranya.", show_alert=True)
+        return await q.edit_message_reply_markup(None)
+    await q.answer()
+    heard = f"🎙️ <i>“{esc(item['heard'][:600])}”</i>"
+    if action == "no":
+        return await q.edit_message_text(heard + "\n\n❌ Dibatalkan, tidak ada yang dicatat.", parse_mode=HTML)
+    if action == "ed":
+        if item.get("forced"):
+            ctx.user_data["quick_type"] = item["forced"]
+        txt = "\n".join(item["lines"]) or item["heard"]
+        await q.edit_message_text(heard + "\n\n✏️ Salin teks di bawah, perbaiki, lalu kirim sebagai pesan biasa:",
+                                  parse_mode=HTML)
+        return await reply(update, f"<code>{esc(txt)}</code>")
+    uid = _uid(update)
+    parsed = parse_input(uid, "\n".join(item["lines"]), item.get("forced"))
+    if not parsed:
+        return await q.edit_message_text(heard + "\n\n🤔 Nominal tidak ditemukan.", parse_mode=HTML)
+    await q.edit_message_text(heard + "\n\n✅ Disimpan.", parse_mode=HTML)
+    await save_parsed(update, uid, parsed)
 
 
 async def handle_await(update: Update, ctx, awaiting: tuple, text: str):

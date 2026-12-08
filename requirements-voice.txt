@@ -1,0 +1,4 @@
+# Pengenal suara (opsional). Dipasang oleh: sudo financebot suara
+faster-whisper==1.2.1
+# av >= 15 menghapus opsi yang dipakai faster-whisper 1.2.1 untuk membaca audio
+av==13.1.0

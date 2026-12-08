@@ -291,6 +291,57 @@ EOF
     sub="${1#pindah-}"; shift
     bash "$APP_DIR/scripts/pindah.sh" "$sub" "$@"
     ;;
+  suara|voice)
+    need_root suara
+    main="$APP_DIR/.env"
+    stt_url="http://127.0.0.1:$(get_env "$main" STT_PORT | grep . || echo 8099)"
+    case "${2:-on}" in
+      on|pasang|aktif)
+        [[ -f /etc/systemd/system/financebot-stt.service && -f "$APP_DIR/requirements-voice.txt" ]] \
+          || { echo "Versi aplikasi di VPS belum mendukung pesan suara. Jalankan dulu: sudo financebot cek-update (tunggu 2 menit)"; exit 1; }
+        mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+        echo "== Pesan suara: pengenal suara Whisper (gratis, berjalan di VPS ini, tanpa API luar) =="
+        echo "RAM VPS ${mem} MB. Model 'small' memakai ±700 MB saat dipakai dan dilepas otomatis setelah 20 menit diam."
+        (( mem >= 1800 )) || { read -rp "RAM kurang dari 2 GB; tetap pasang? (y/n) [n]: " yn; [[ "$yn" =~ ^[yY] ]] || exit 1; }
+        echo "1/3 Memasang library (±400 MB, 1–3 menit)…"
+        "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements-voice.txt" || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
+        set_env "$main" VOICE_ENABLED 1
+        grep -qE '^VOICE_MODEL=' "$main" || set_env "$main" VOICE_MODEL small
+        mkdir -p "$APP_DIR/data/whisper" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/whisper"
+        systemctl daemon-reload
+        systemctl enable -q financebot-stt && systemctl restart financebot-stt
+        for _ in $(seq 1 30); do curl -sf --max-time 2 "$stt_url/healthz" >/dev/null && break; sleep 1; done
+        curl -sf --max-time 2 "$stt_url/healthz" >/dev/null || { echo "[GAGAL] Layanan suara tidak menyala:"; journalctl -u financebot-stt -n 20 --no-pager; exit 1; }
+        echo "2/3 Mengunduh & memuat model '$(get_env "$main" VOICE_MODEL)' (sekali saja, ±480 MB, 1–5 menit)…"
+        out="$(curl -s --max-time 1200 "$stt_url/warmup")"
+        echo "$out" | grep -q '"ok"' || { echo "[GAGAL] $out"; journalctl -u financebot-stt -n 20 --no-pager; exit 1; }
+        echo "3/3 Siap. RAM terpakai VPS: $(free -m | awk '/^Mem/{print $3" / "$2" MB"}')"
+        echo
+        echo "[OK] Pesan suara AKTIF untuk semua bot. Kirim voice note ke bot, mis. \"makan siang dua puluh lima ribu\"."
+        echo "     Ganti model: sudo financebot suara model base|small|medium · Matikan: sudo financebot suara off"
+        ;;
+      off|mati)
+        systemctl disable --now -q financebot-stt 2>/dev/null || true
+        set_env "$main" VOICE_ENABLED 0
+        echo "Pesan suara dimatikan. (Model tetap tersimpan; aktifkan lagi: sudo financebot suara)"
+        ;;
+      model)
+        m="${3:-}"
+        [[ "$m" =~ ^(tiny|base|small|medium|large-v3|turbo)$ ]] || { echo "Pakai: sudo financebot suara model base|small|medium|turbo   (sekarang: $(get_env "$main" VOICE_MODEL | grep . || echo small))"; exit 1; }
+        set_env "$main" VOICE_MODEL "$m"
+        systemctl restart financebot-stt
+        sleep 3
+        echo "Mengunduh & memuat model '$m'…"
+        curl -s --max-time 1800 "$stt_url/warmup"; echo
+        ;;
+      status)
+        systemctl --no-pager status financebot-stt | head -n 5
+        curl -s --max-time 3 "$stt_url/healthz" || echo "(layanan tidak menjawab)"; echo
+        journalctl -u financebot-stt -n 15 --no-pager
+        ;;
+      *) echo "Pakai: sudo financebot suara [on|off|status|model NAMA]"; exit 1 ;;
+    esac
+    ;;
   dashboard|app)
     pick "${2:-}"
     url="$(get_env "$T_ENV" WEB_PUBLIC_URL)"
@@ -317,6 +368,7 @@ Finance Bot — perintah   ([NAMA] = bot tambahan; tanpa NAMA = bot utama)
   sudo financebot domain [NAMA] D   pasang aplikasi web di domain D dengan HTTPS otomatis
   sudo financebot passcode [NAMA]   atur/ganti passcode login aplikasi web
   sudo financebot pemilik           nama & nomor e-wallet sendiri (transfer ke sini = pindah dana)
+  sudo financebot suara [off|status] aktifkan pesan suara (Whisper lokal) untuk semua bot
   financebot app [NAMA]             alamat aplikasi web
   sudo financebot cek-update        cek pembaruan sekarang (semua bot ikut terupdate)
   sudo financebot rollback          kembali ke versi sebelum update terakhir

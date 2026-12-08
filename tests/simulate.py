@@ -72,7 +72,7 @@ class FakeRequest(BaseRequest):
 _uid = [0]
 
 
-def upd(text=None, photo=None, doc=None, cb=None, caption=None):
+def upd(text=None, photo=None, doc=None, cb=None, caption=None, voice=None, duration=4):
     _uid[0] += 1
     user = {"id": UID, "is_bot": False, "first_name": "Jockie", "last_name": "Prabowo"}
     if cb:
@@ -95,6 +95,11 @@ def upd(text=None, photo=None, doc=None, cb=None, caption=None):
         mime = "application/pdf" if name.endswith(".pdf") else "text/csv" if name.endswith(".csv") else \
             "application/octet-stream"
         m["document"] = {"file_id": fid, "file_unique_id": fid, "file_name": name, "mime_type": mime}
+    if voice is not None:
+        fid = f"vc{_uid[0]}"
+        FILES[fid] = voice
+        m["voice"] = {"file_id": fid, "file_unique_id": fid, "duration": duration, "mime_type": "audio/ogg",
+                      "file_size": len(voice)}
     if caption:
         m["caption"] = caption
     return {"update_id": _uid[0], "message": m}

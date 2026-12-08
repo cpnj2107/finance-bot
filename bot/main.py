@@ -105,9 +105,11 @@ def build_app(request=None) -> Application:
     app.add_handler(CallbackQueryHandler(ib.on_restore_cb, pattern=r"^rst:"))
     app.add_handler(CallbackQueryHandler(h.on_album_cb, pattern=r"^al:"))
     app.add_handler(CallbackQueryHandler(h.on_menu_cb, pattern=r"^(mn|ct):"))
+    app.add_handler(CallbackQueryHandler(h.on_voice_cb, pattern=r"^vc:"))
     app.add_handler(CallbackQueryHandler(h.on_callback))
     app.add_handler(MessageHandler(filters.Document.FileExtension("gz") | filters.Document.FileExtension("db"),
                                    ib.on_backup_file))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.VIDEO_NOTE, h.on_voice))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, h.on_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, h.on_text))
     app.add_error_handler(on_error)

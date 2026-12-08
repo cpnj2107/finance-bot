@@ -265,3 +265,23 @@ Transaksi tidak ikut; data lama tetap tersimpan di VPS lama.
 
 Ada masalah? Kembalikan bot di VPS lama dengan `sudo financebot pindah-batal`, setelah bot di VPS baru dimatikan.
 
+## Pesan suara (voice note)
+
+Kirim voice note ke bot, misalnya *"makan siang dua puluh lima ribu, parkir lima ribu pakai GoPay"*.
+Bot menampilkan teks yang terdengar beserta transaksinya, lalu Anda tekan **Simpan** (atau ✏️ Ketik ulang / ❌ Batal).
+
+- Pengenal suara: Whisper (faster-whisper) berjalan **lokal di VPS**. Gratis, tanpa API luar, tanpa LLM.
+- Satu layanan (`financebot-stt`) dipakai bersama oleh semua bot. Model dimuat saat ada pesan suara dan
+  dilepas dari RAM setelah 20 menit tidak dipakai.
+- Angka lisan diubah otomatis: "satu setengah juta" → 1.500.000, "dua juta lima ratus ribu" → 2.500.000.
+- Beberapa transaksi dalam satu pesan dipisah dengan koma / "dan" / "terus". Dompet bisa disebut dengan
+  "pakai/via/dari &lt;nama dompet&gt;".
+
+Aktifkan sekali di VPS (RAM ≥ 2 GB disarankan):
+```
+sudo financebot suara            # pasang library + unduh model 'small' (±900 MB total, 3–8 menit)
+sudo financebot suara status     # cek layanan
+sudo financebot suara model base # ganti model (base lebih ringan, medium lebih akurat)
+sudo financebot suara off        # matikan
+```
+

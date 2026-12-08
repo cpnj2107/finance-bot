@@ -230,6 +230,10 @@ info "Memasang library Python (pertama kali bisa 2–5 menit)…"
 [[ -x "$APP_DIR/.venv/bin/python" ]] || python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install -q --upgrade pip >/dev/null
 "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements.txt" || die "Gagal memasang library Python"
+if [[ "$(get_env VOICE_ENABLED)" == "1" && -f "$APP_DIR/requirements-voice.txt" ]]; then
+  "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements-voice.txt" \
+    || warn "Library pesan suara gagal diperbarui; bot tetap berjalan (coba: sudo financebot suara)"
+fi
 "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR"/bot/*.py || die "Kode aplikasi berisi kesalahan sintaks"
 find "$APP_DIR/bot" -name '__pycache__' -type d -prune -exec rm -rf {} +
 ok "Library Python terpasang"
@@ -388,12 +392,45 @@ Persistent=true
 WantedBy=timers.target
 UNIT
 
+# pengenal suara bersama (Whisper) untuk semua bot — aktif bila VOICE_ENABLED=1 (sudo financebot suara)
+cat > /etc/systemd/system/financebot-stt.service <<UNIT
+[Unit]
+Description=Finance Bot: pengenal pesan suara (Whisper lokal, dipakai semua bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$APP_USER
+Group=$APP_USER
+WorkingDirectory=$APP_DIR
+ExecStart=$APP_DIR/.venv/bin/python -m bot.stt
+Restart=on-failure
+RestartSec=15
+Environment=PYTHONUNBUFFERED=1
+Environment=HF_HOME=$APP_DIR/data/whisper/hf
+Environment=XDG_CACHE_HOME=$APP_DIR/data/.cache
+MemoryMax=2G
+Nice=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$APP_DIR/data
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
 ln -sf "$APP_DIR/scripts/financebot.sh" /usr/local/bin/financebot
 systemctl daemon-reload
 systemctl enable -q financebot.service financebot-backup.timer financebot-update.timer financebot-update.path
 log_size=$(stat -c %s "$APP_DIR/data/bot.log" 2>/dev/null || echo 0)
 systemctl restart financebot.service
 systemctl start financebot-backup.timer financebot-update.timer financebot-update.path
+if [[ "$(get_env VOICE_ENABLED)" == "1" ]]; then
+  systemctl enable -q financebot-stt.service && systemctl restart financebot-stt.service || true
+fi
 # bot tambahan ikut dijalankan ulang dengan kode baru
 for inst in "$INST_ROOT"/*/; do
   iname="$(basename "$inst")"
