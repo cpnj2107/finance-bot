@@ -1319,8 +1319,9 @@ async def job_monthly(ctx: ContextTypes.DEFAULT_TYPE):
         try:
             await ctx.bot.send_message(u["chat_id"], "📅 <b>Laporan bulan lalu</b>\n\n" +
                                        reports.summary_text(db, book_uid(u["id"]), s, e, label), parse_mode=HTML)
-            img = reports.chart_category(db, book_uid(u["id"]), s, e, label)
-            if img:
-                await ctx.bot.send_photo(u["chat_id"], img)
+            from . import pdfreport
+            pdf = await asyncio.to_thread(pdfreport.build, db, book_uid(u["id"]), s, e)
+            await ctx.bot.send_document(u["chat_id"], InputFile(io.BytesIO(pdf), filename=pdfreport.filename(s, e)),
+                                        caption="📄 Laporan lengkap bulan lalu (PDF)")
         except Exception as e:  # noqa: BLE001
             log.warning("laporan bulanan gagal: %s", e)

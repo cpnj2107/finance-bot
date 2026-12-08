@@ -54,6 +54,7 @@ COMMANDS = [
     ("csv", "Export CSV", h.cmd_csv),
     ("backup", "Kirim backup database sekarang", ib.cmd_backup),
     ("gmail", "Sambungkan Gmail (email transaksi otomatis)", ib.cmd_gmail),
+    ("laporanpdf", "Laporan bulanan PDF [lalu|2026-11]", ib.cmd_laporanpdf),
     ("pengingat", "Pengingat harian on/off", h.cmd_pengingat),
     ("dashboard", "Link aplikasi web", webcmds.cmd_dashboard),
     ("keluarweb", "Keluar dari aplikasi web di semua perangkat", webcmds.cmd_keluarweb),

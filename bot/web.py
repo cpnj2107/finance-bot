@@ -524,6 +524,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(transactions(db, uid, q))
             if path == "/receipt":
                 return self._receipt(uid, q)
+            if path == "/laporan.pdf":
+                from . import pdfreport
+                s, e, _ = _period(q)
+                data = pdfreport.build(db, uid, s, min(e, max(s, today())))
+                return self._send(200, data, "application/pdf",
+                                  {"Content-Disposition": f'attachment; filename="{pdfreport.filename(s, e)}"'})
             if path == "/export.xlsx":
                 s, e, _ = _period(q)
                 data = export_excel(db, uid, s, e)

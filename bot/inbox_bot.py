@@ -123,6 +123,44 @@ async def on_inbox_cb(update: Update, ctx):
         return await _show(q, item)
 
 
+# ============================================================ laporan PDF
+@guard
+async def cmd_laporanpdf(update: Update, ctx):
+    """/laporanpdf · /laporanpdf lalu · /laporanpdf 2026-11 · /laporanpdf november 2026"""
+    import re
+    from datetime import date
+
+    from . import pdfreport
+    from .utils import BULAN, month_range, today
+
+    arg = " ".join(ctx.args or []).strip().lower()
+    t = today()
+    y, m = t.year, t.month
+    if arg in ("lalu", "kemarin", "bulanlalu", "bulan lalu"):
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    elif arg:
+        mm = re.match(r"^(\d{4})-(\d{1,2})$", arg) or re.match(r"^(\d{1,2})[/-](\d{4})$", arg)
+        if mm:
+            a, b = int(mm.group(1)), int(mm.group(2))
+            y, m = (a, b) if a > 12 else (b, a)
+        else:
+            w = arg.split()
+            if w and w[0] in BULAN:
+                m = BULAN[w[0]]
+                y = int(w[1]) if len(w) > 1 and w[1].isdigit() else (y if m <= t.month else y - 1)
+            else:
+                return await reply(update, "Contoh: <code>/laporanpdf</code> (bulan ini), <code>/laporanpdf lalu</code>, "
+                                           "<code>/laporanpdf 2026-11</code>, <code>/laporanpdf november</code>")
+    if not 1 <= m <= 12 or not 2000 <= y <= 2100:
+        return await reply(update, "Bulan tidak valid.")
+    s, e = month_range(y, m)
+    await update.effective_chat.send_action("upload_document")
+    pdf = await asyncio.to_thread(pdfreport.build, db, _uid(update), s, min(e, max(s, t)) if s <= t else e)
+    await update.effective_message.reply_document(
+        InputFile(io.BytesIO(pdf), filename=pdfreport.filename(s, e)),
+        caption=f"📄 Laporan {s:%m/%Y}" + (" (bulan berjalan, sampai hari ini)" if s <= t <= e else ""))
+
+
 # ============================================================ backup & pemulihan
 @guard
 async def cmd_backup(update: Update, ctx):

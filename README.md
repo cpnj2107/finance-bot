@@ -127,11 +127,11 @@ lewat Telegram langsung muncul di web, dan sebaliknya.
 
 | Menu | Isi |
 |---|---|
-| 🏠 Beranda | Ringkasan, grafik per kategori, perbandingan, tren, budget, dompet, insight · unduh Excel / PDF |
+| 🏠 Beranda | Ringkasan, grafik, budget, dompet, insight. Ganti periode dengan **‹ ›** atau **geser layar** (Minggu / Bulan / Tahun / Rentang). Unduh Excel / PDF |
 | ＋ Catat | Ketik cepat seperti di Telegram (`makan 25rb`, `+5jt gaji @bca`, `tf 1jt bca ke dana`) atau isi formulir |
 | 📸 Scan | Foto struk / invoice / bukti transfer (atau PDF), lalu periksa dan simpan. Dompet bank terdeteksi otomatis |
 | 📋 Transaksi | Cari & saring, ketuk untuk **ubah** atau **hapus**, lihat foto bukti |
-| ☰ Lainnya | Tambah dompet, koreksi saldo, dompet default, atur budget, unduh data, keluar |
+| ☰ Lainnya | Tambah dompet, koreksi saldo, dompet default, atur budget, unduh data & laporan PDF, sambungkan Gmail, tema terang/gelap, keluar |
 
 **Masuk**, pilih salah satu:
 - **Passcode:** di VPS jalankan `sudo financebot passcode`. Passcode disimpan di `.env` dalam bentuk hash, jadi **jangan pernah ditulis di kode/repository**. Setiap kali ada yang masuk, bot memberi tahu di Telegram. Setelah 5 kali salah, login dikunci 15 menit. Untuk kembali memakai kode Telegram: `sudo financebot passcode-off`.
@@ -150,6 +150,12 @@ jalankan ulang bot, lalu ketik `/dashboard` di Telegram untuk mendapatkan alamat
 Keamanan: kode login hanya dikirim ke ID Telegram di `ALLOWED_USER_IDS`, passcode & sesi disimpan sebagai hash,
 cookie `HttpOnly`/`Secure`/`SameSite=Strict`, perlindungan CSRF, CSP ketat, batas percobaan kode, dan aplikasinya
 sendiri hanya mendengarkan `127.0.0.1` (yang terbuka ke internet hanya Caddy/HTTPS).
+
+### 📄 Laporan bulanan PDF
+
+Setiap tanggal 1 pukul 08:00, bot mengirim laporan bulan lalu dalam bentuk PDF 2 halaman. Isinya: ringkasan, grafik per kategori dan harian,
+budget, saldo dompet, 10 pengeluaran terbesar, pindah dana, dan catatan otomatis.
+Untuk meminta kapan saja: `/laporanpdf` (bulan ini), `/laporanpdf lalu`, atau `/laporanpdf 2026-11`. Laporan juga bisa diunduh di web: **Lainnya → Laporan bulanan PDF**.
 
 ### 📧 Email transaksi dari Gmail (otomatis, dengan konfirmasi)
 

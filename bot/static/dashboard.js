@@ -1,27 +1,87 @@
 "use strict";
 // Beranda: ringkasan & grafik (memakai helper dari core.js)
-const state = { period: "bulan", start: "", end: "", summary: null, loading: false };
+const state = { mode: "bulan", anchor: null, start: "", end: "", summary: null, loading: false };
 const charts = {};
 
+// ------------------------------------------------------------------ periode (minggu/bulan/tahun/rentang)
+const BLN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+const isoD = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const day0 = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+function startOf(mode, d) {
+  d = day0(d);
+  if (mode === "minggu") { d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d; }
+  if (mode === "tahun") return new Date(d.getFullYear(), 0, 1);
+  return new Date(d.getFullYear(), d.getMonth(), 1);
+}
+function endOf(mode, s) {
+  if (mode === "minggu") { const e = new Date(s); e.setDate(e.getDate() + 6); return e; }
+  if (mode === "tahun") return new Date(s.getFullYear(), 11, 31);
+  return new Date(s.getFullYear(), s.getMonth() + 1, 0);
+}
+function range() {
+  if (state.mode === "custom") return [new Date(state.start + "T00:00:00"), new Date(state.end + "T00:00:00")];
+  const s = state.anchor || startOf(state.mode, new Date());
+  return [s, endOf(state.mode, s)];
+}
+function navLabel() {
+  const [s, e] = range(), sh = d => `${d.getDate()} ${BLN[d.getMonth()].slice(0, 3)}`;
+  if (state.mode === "bulan") return `${BLN[s.getMonth()]} ${s.getFullYear()}`;
+  if (state.mode === "tahun") return `Tahun ${s.getFullYear()}`;
+  const yr = e.getFullYear() !== new Date().getFullYear() || s.getFullYear() !== e.getFullYear() ? ` ${e.getFullYear()}` : "";
+  return s.getMonth() === e.getMonth() && s.getFullYear() === e.getFullYear()
+    ? `${s.getDate()}–${e.getDate()} ${BLN[s.getMonth()].slice(0, 3)}${yr}` : `${sh(s)} – ${sh(e)}${yr}`;
+}
 function qs(extra = {}) {
-  const p = new URLSearchParams({ period: state.period, ...extra });
-  if (state.period === "custom") { p.set("start", state.start); p.set("end", state.end); }
-  return p.toString();
+  const [s, e] = range();
+  return new URLSearchParams({ period: "custom", start: isoD(s), end: isoD(e), ...extra }).toString();
+}
+function updateNav() {
+  const [, e] = range(), today = day0(new Date());
+  $("#pLabel").textContent = navLabel();
+  const custom = state.mode === "custom";
+  $("#pPrev").disabled = custom; $("#pNext").disabled = custom || e >= today;
+  $$("#periodSeg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.m === state.mode));
+  $("#customBox").classList.toggle("show", custom);
+}
+function shiftPeriod(n) {
+  if (state.mode === "custom" || state.loading) return;
+  const s = new Date(range()[0]);
+  if (state.mode === "minggu") s.setDate(s.getDate() + 7 * n);
+  else if (state.mode === "tahun") s.setFullYear(s.getFullYear() + n);
+  else s.setMonth(s.getMonth() + n);
+  if (n > 0 && s > day0(new Date())) return;            // tidak ke masa depan
+  state.anchor = s; updateNav(); loadAll(n > 0 ? "anim-l" : "anim-r");
+}
+function setMode(m) {
+  state.mode = m;
+  try { localStorage.setItem("fb_mode", m); } catch (e) { /* abaikan */ }
+  if (m === "custom") {
+    if (!$("#dStart").value) { const t = new Date(); $("#dEnd").value = isoD(t); t.setDate(t.getDate() - 29); $("#dStart").value = isoD(t); }
+    updateNav(); return;
+  }
+  state.anchor = startOf(m, new Date()); updateNav(); loadAll();
 }
 function banner(msg) { const b = $("#banner"); b.innerHTML = msg || ""; b.classList.toggle("show", !!msg); }
 
 // ------------------------------------------------------------------ load
-async function loadAll() {
-  if (state.loading) return;
+let loadSeq = 0;
+async function loadAll(anim = "anim") {
+  const my = ++loadSeq, home = $("#v-home");
   state.loading = true;
+  const skel = setTimeout(() => home.classList.add("is-loading"), state.summary ? 220 : 0);
   try {
     const s = await api("/api/summary?" + qs());
+    if (my !== loadSeq) return;
     state.summary = s;
     banner(window.Chart ? "" : "Grafik tidak bisa dimuat (file chart.umd.min.js tidak ditemukan). Angka dan tabel tetap tampil.");
     render(s);
+    home.classList.remove("anim", "anim-l", "anim-r"); void home.offsetWidth; home.classList.add(anim);
   } catch (e) {
-    if (e.status !== 401) banner("Gagal memuat data: " + esc(e.message) + ". Periksa koneksi internet Anda.");
-  } finally { state.loading = false; }
+    if (e.status !== 401 && my === loadSeq) banner("Gagal memuat data: " + esc(e.message) + ". Periksa koneksi internet Anda.");
+  } finally {
+    clearTimeout(skel);
+    if (my === loadSeq) { state.loading = false; home.classList.remove("is-loading"); }
+  }
 }
 
 // ------------------------------------------------------------------ render
@@ -34,7 +94,8 @@ function delta(pct, goodWhenUp) {
 
 function render(s) {
   const t = s.totals, b = s.balance;
-  $("#periodLabel").textContent = `${s.period.label} · ${t.count} transaksi`;
+  $("#periodLabel").textContent = `${t.count} transaksi` + (s.period.is_current ? " · berjalan" : "");
+  updateNav();
   $("#updated").textContent = "Diperbarui " + s.generated_at;
   $("#exportBtn").href = "/export.xlsx?" + qs();
 
@@ -287,19 +348,42 @@ function showReceipt(id) {
 }
 
 // ------------------------------------------------------------------ events
-document.querySelectorAll("#periodSeg button").forEach(btn => btn.addEventListener("click", () => {
-  document.querySelectorAll("#periodSeg button").forEach(b => b.setAttribute("aria-pressed", b === btn));
-  const p = btn.dataset.p;
-  $("#customBox").classList.toggle("show", p === "custom");
-  if (p === "custom") { if (!$("#dStart").value) { const t = new Date(); $("#dEnd").value = t.toISOString().slice(0, 10);
-      t.setDate(t.getDate() - 29); $("#dStart").value = t.toISOString().slice(0, 10); } return; }
-  state.period = p; loadAll();
-}));
+$$("#periodSeg button").forEach(b => b.addEventListener("click", () => setMode(b.dataset.m)));
 $("#applyCustom").addEventListener("click", () => {
   if (!$("#dStart").value || !$("#dEnd").value) return;
-  state.period = "custom"; state.start = $("#dStart").value; state.end = $("#dEnd").value; loadAll();
+  state.mode = "custom"; state.start = $("#dStart").value; state.end = $("#dEnd").value;
+  if (state.start > state.end) [state.start, state.end] = [state.end, state.start];
+  updateNav(); loadAll();
 });
-$("#refreshBtn").addEventListener("click", loadAll);
+$("#pPrev").addEventListener("click", () => shiftPeriod(-1));
+$("#pNext").addEventListener("click", () => shiftPeriod(1));
+// geser kiri/kanan di Beranda untuk pindah periode (bukan di atas grafik/tabel/input)
+(() => {
+  let x0 = null, y0 = 0;
+  const home = $("#v-home");
+  home.addEventListener("touchstart", e => {
+    const t = e.target;
+    x0 = (t.closest("canvas, input, select, .seg, .table-wrap, .tbl, table, dialog, .chips") || e.touches.length > 1) ? null : e.touches[0].clientX;
+    y0 = e.touches[0].clientY;
+  }, { passive: true });
+  home.addEventListener("touchend", e => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) > 70 && Math.abs(dy) < 45) shiftPeriod(dx < 0 ? 1 : -1);
+  }, { passive: true });
+})();
+document.addEventListener("keydown", e => {
+  if ($("#v-home").hidden || e.target.closest("input, textarea, select, dialog") || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === "ArrowLeft") shiftPeriod(-1);
+  if (e.key === "ArrowRight") shiftPeriod(1);
+});
+(() => {   // jenis periode terakhir yang dipilih di perangkat ini
+  let m = "bulan";
+  try { m = localStorage.getItem("fb_mode") || "bulan"; } catch (e) { /* abaikan */ }
+  state.mode = m === "custom" ? "bulan" : m; state.anchor = startOf(state.mode, new Date()); updateNav();
+})();
+$("#refreshBtn").addEventListener("click", () => loadAll());
 $("#ctChips").addEventListener("click", e => {
   const b = e.target.closest("[data-cat]"); if (!b || b.disabled) return;
   const id = +b.dataset.cat; ctState.touched = true;
@@ -308,7 +392,7 @@ $("#ctChips").addEventListener("click", e => {
   renderCatTrend(state.summary);
 });
 $("#pdfBtn").addEventListener("click", () => {
-  $("#printNote").textContent = `Dicetak ${new Date().toLocaleString("id-ID")} · ${$("#periodLabel").textContent}`;
+  $("#printNote").textContent = `${$("#pLabel").textContent} · dicetak ${new Date().toLocaleString("id-ID")}`;
   setTimeout(() => window.print(), 50);
 });
 window.addEventListener("beforeprint", () => Object.values(charts).forEach(c => c.resize()));
@@ -317,4 +401,4 @@ document.querySelectorAll("[data-toggle]").forEach(b => b.addEventListener("clic
   const el = document.getElementById(b.dataset.toggle), on = el.classList.toggle("show");
   b.textContent = on ? "Sembunyikan tabel" : "Lihat tabel"; }));
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => state.summary && render(state.summary));
-window.Dash = { load: loadAll, state, qs, showReceipt, rerender: () => state.summary && render(state.summary) };
+window.Dash = { load: () => loadAll(), state, qs, showReceipt, rerender: () => state.summary && render(state.summary) };

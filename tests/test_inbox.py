@@ -263,6 +263,13 @@ def test_telegram_buttons_gmail_backup_restore(tmp_path, monkeypatch):
         assert t and t["type"] == "transfer" and t["to_account_id"] == acc and t["amount"] == 300000
         await send(sim.upd(cb=f"ibx:ok:{iid}"))                     # klik dua kali tidak mencatat dobel
         assert db.q1("SELECT COUNT(*) n FROM transactions WHERE source='email'")["n"] == 1
+        # laporan PDF
+        sim.LOG.clear()
+        await send(sim.upd(text="/laporanpdf lalu"))
+        assert any(ep == "sendDocument" for ep, _ in sim.LOG)
+        sim.LOG.clear()
+        await send(sim.upd(text="/laporanpdf asal"))
+        assert any("Contoh" in p.get("text", "") for ep, p in sim.LOG if ep == "sendMessage")
         # backup manual
         sim.LOG.clear()
         await send(sim.upd(text="/backup"))
@@ -302,3 +309,25 @@ No. Referensi 1234567890"""
         ("transfer", "BCA", "GoPay", 150000, 1000)
     other = txt.replace("081211112222", "081299998888")
     assert draft_from_receipt(db, 1, parse_receipt(other), other) is None      # nomor orang lain: alur biasa
+
+
+def test_pdf_report(tmp_path):
+    from datetime import date
+
+    from bot import pdfreport
+    from tests.demo_data import seed
+    db = seed(str(tmp_path / "d.db"))
+    uid = db.all_users()[0]["id"]
+    pdf = pdfreport.build(db, uid, date(2026, 12, 1), date(2026, 12, 31))
+    assert pdf[:4] == b"%PDF" and len(pdf) > 10_000
+    assert pdfreport.filename(date(2026, 11, 1), date(2026, 11, 30)).endswith("2026-11.pdf")
+    import pdfplumber
+    with pdfplumber.open(io_bytes(pdf)) as doc:
+        assert len(doc.pages) == 2
+        txt = doc.pages[0].extract_text() + doc.pages[1].extract_text()
+    assert "Laporan Keuangan" in txt and "Pengeluaran per kategori" in txt and "10 pengeluaran terbesar" in txt
+
+
+def io_bytes(b):
+    import io
+    return io.BytesIO(b)

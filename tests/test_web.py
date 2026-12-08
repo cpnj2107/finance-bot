@@ -318,3 +318,10 @@ def test_app_name_and_color(server):
         assert png("icon-192.png", "#0f9d58") != png("icon-192.png", "#2370cd")
     finally:
         config.WEB_APP_NAME, config.WEB_APP_COLOR = old
+
+
+def test_pdf_download(server, sess):
+    base, _ = server
+    st, body, hdr = call(base, "/laporan.pdf?period=bulanlalu", cookie=sess)
+    assert st == 200 and body[:4] == b"%PDF" and "attachment" in hdr["Content-Disposition"]
+    assert call(base, "/laporan.pdf?period=bulan")[0] == 401

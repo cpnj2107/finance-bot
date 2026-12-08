@@ -12,6 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="{{APP_NAME}}">
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
 </head>
 <body>
 <div class="boot" id="boot"><img src="/static/icons/icon-192.png" alt="" width="64" height="64"></div>
@@ -55,19 +56,22 @@
   <main class="wrap">
     <!-- ---------------------------------------------------- BERANDA -->
     <section class="view" id="v-home">
-      <header>
-        <div>
-          <h1>Beranda <span id="who" class="sub"></span></h1>
-          <div class="sub" id="periodLabel">Memuat…</div>
+      <header class="home-head">
+        <span id="who" hidden></span>
+        <div class="pnav" role="group" aria-label="Pilih periode">
+          <button class="pn-arrow" id="pPrev" aria-label="Periode sebelumnya" title="Sebelumnya (←)">‹</button>
+          <div class="pn-mid">
+            <div class="pn-label" id="pLabel">…</div>
+            <div class="sub" id="periodLabel">Memuat…</div>
+          </div>
+          <button class="pn-arrow" id="pNext" aria-label="Periode berikutnya" title="Berikutnya (→)">›</button>
         </div>
         <div class="controls">
-          <div class="seg" role="group" aria-label="Periode" id="periodSeg">
-            <button data-p="minggu">Minggu ini</button>
-            <button data-p="bulan" aria-pressed="true">Bulan ini</button>
-            <button data-p="bulanlalu">Bulan lalu</button>
-            <button data-p="3bulan">3 bulan</button>
-            <button data-p="tahun">Tahun ini</button>
-            <button data-p="custom">Pilih tanggal</button>
+          <div class="seg" role="group" aria-label="Jenis periode" id="periodSeg">
+            <button data-m="minggu">Minggu</button>
+            <button data-m="bulan" aria-pressed="true">Bulan</button>
+            <button data-m="tahun">Tahun</button>
+            <button data-m="custom">Rentang</button>
           </div>
           <div class="custom" id="customBox">
             <input type="date" id="dStart" aria-label="Dari"> – <input type="date" id="dEnd" aria-label="Sampai">
@@ -247,6 +251,11 @@
           <a class="btn" href="/export.xlsx?period=bulanlalu">⬇ Bulan lalu</a>
           <a class="btn" href="/export.xlsx?period=tahun">⬇ Tahun ini</a>
         </div>
+        <h2 style="margin-top:16px">Laporan bulanan PDF</h2><p class="hint">Ringkasan, grafik, budget, saldo dompet, pengeluaran terbesar, pindah dana. Juga dikirim otomatis ke Telegram setiap tanggal 1.</p>
+        <div class="row-btns">
+          <a class="btn" href="/laporan.pdf?period=bulan">📄 Bulan ini</a>
+          <a class="btn" href="/laporan.pdf?period=bulanlalu">📄 Bulan lalu</a>
+        </div>
       </div>
       <div class="card">
         <h2>Sambungkan Gmail</h2>
@@ -268,6 +277,10 @@
         <h2>Aplikasi</h2>
         <div class="acc" id="installRow" hidden><span>Pasang di layar utama HP<div class="k">Buka seperti aplikasi biasa, tanpa browser</div></span><button class="btn primary" id="installBtn">Pasang</button></div>
         <div class="acc" id="iosHint" hidden><span>Pasang di iPhone<div class="k">Ketuk tombol Bagikan ⬆️ di Safari, lalu “Tambah ke Layar Utama”</div></span></div>
+        <div class="acc"><span>Tampilan<div class="k">Ikuti pengaturan HP, atau pilih sendiri</div></span>
+          <div class="seg" role="group" aria-label="Tema" id="themeSeg">
+            <button data-t="auto">Otomatis</button><button data-t="light">Terang</button><button data-t="dark">Gelap</button>
+          </div></div>
         <div class="acc"><span>Akun<div class="k" id="meName"></div></span><button class="btn" id="logoutBtn">Keluar</button></div>
         <div class="acc"><span>Versi<div class="k" id="verTxt"></div></span><button class="btn" id="reloadBtn">Muat ulang</button></div>
       </div>
@@ -282,6 +295,7 @@
 <dialog id="askDlg" class="sheet small"><div class="dlg-head"><strong id="askTitle"></strong><button class="icon-btn" data-close aria-label="Tutup">✕</button></div>
   <form id="askForm" class="pad"></form></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="ptr" id="ptr" aria-hidden="true"><span>⟳</span></div>
 
 <script src="/static/chart.umd.min.js"></script>
 <script src="/static/core.js"></script>

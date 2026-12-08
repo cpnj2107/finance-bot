@@ -459,6 +459,40 @@ function initLogin() {
   });
 }
 
+// ================================================================ tema terang/gelap
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t === "light" || t === "dark") root.dataset.theme = t; else delete root.dataset.theme;
+  try { localStorage.setItem("fb_theme", t); } catch (e) { /* abaikan */ }
+  $$("#themeSeg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.t === t));
+  const dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#191919" : css("--accent") || "#2370cd";
+  if (window.Dash) Dash.rerender();
+}
+$$("#themeSeg button").forEach(b => b.addEventListener("click", () => applyTheme(b.dataset.t)));
+(() => { let t = "auto"; try { t = localStorage.getItem("fb_theme") || "auto"; } catch (e) { /* */ }
+  $$("#themeSeg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.t === t)); })();
+
+// ================================================================ tarik ke bawah untuk memuat ulang (HP)
+(() => {
+  const ptr = $("#ptr"); let y0 = null, pull = 0, busy = false;
+  const can = () => !busy && window.scrollY <= 0 && (App.view === "home" || App.view === "tx") && !$$("dialog").some(d => d.open);
+  window.addEventListener("touchstart", e => { y0 = can() && e.touches.length === 1 ? e.touches[0].clientY : null; pull = 0; }, { passive: true });
+  window.addEventListener("touchmove", e => {
+    if (y0 === null) return;
+    pull = Math.max(0, e.touches[0].clientY - y0);
+    if (pull > 5) { ptr.style.opacity = Math.min(1, pull / 80); ptr.style.transform = `translateY(${Math.min(pull, 110) - 60}px) rotate(${pull * 2}deg)`; }
+  }, { passive: true });
+  window.addEventListener("touchend", async () => {
+    if (y0 === null) return;
+    y0 = null;
+    if (pull < 80) { ptr.style.opacity = 0; ptr.style.transform = ""; return; }
+    busy = true; ptr.classList.add("spin"); ptr.style.transform = "translateY(20px)";
+    try { App.view === "home" ? await Dash.load() : await Tx.load(true); App.reloadMeta().catch(() => {}); }
+    finally { busy = false; ptr.classList.remove("spin"); ptr.style.opacity = 0; ptr.style.transform = ""; }
+  });
+})();
+
 // ================================================================ pemasangan (PWA)
 let installEvt = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; $("#installRow").hidden = false; });

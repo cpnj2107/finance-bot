@@ -10,7 +10,7 @@
   --radius:14px;
 }
 @media (prefers-color-scheme:dark){
-  :root{
+  :root:not([data-theme=light]){
     color-scheme:dark;
     --page:#0b0b0b; --surface:#191919; --surface-2:#222222;
     --ink:#efefef; --ink-2:#9c9c9c; --ink-3:#777;
@@ -18,6 +18,14 @@
     --series-1:#338ced; --series-2:#e76624; --series-1-soft:#1757ac; --series-3:#00a888; --compare:#5c6068;
     --good-text:#53c556; --bad-text:#ff8a80; --accent:#519ced;
   }
+}
+:root[data-theme=dark]{
+    color-scheme:dark;
+    --page:#0b0b0b; --surface:#191919; --surface-2:#222222;
+    --ink:#efefef; --ink-2:#9c9c9c; --ink-3:#777;
+    --grid:#303030; --axis:#474747; --ring:rgba(255,255,255,.10);
+    --series-1:#338ced; --series-2:#e76624; --series-1-soft:#1757ac; --series-3:#00a888; --compare:#5c6068;
+    --good-text:#53c556; --bad-text:#ff8a80; --accent:#519ced;
 }
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
@@ -77,7 +85,8 @@ select,input[type=date],input[type=search]{font:inherit;color:var(--ink);backgro
 }
 .status{font-size:11.5px;font-weight:600;white-space:nowrap}
 .st-good{color:var(--good-text)} .st-warn{color:#9a6700} .st-bad{color:var(--bad-text)}
-@media (prefers-color-scheme:dark){.st-warn{color:#fbb315}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .st-warn{color:#fbb315}}
+:root[data-theme=dark] .st-warn{color:#fbb315}
 
 .acc{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--grid)}
 .acc:last-child{border-bottom:0}
@@ -120,7 +129,8 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .dlg-body iframe{width:min(680px,88vw);height:75vh;border:0}
 .banner{background:#fff4e5;color:#7a4a00;border-radius:10px;padding:10px 14px;margin-bottom:16px;display:none}
 .banner.show{display:block}
-@media (prefers-color-scheme:dark){.banner{background:#3a2a10;color:#ffd699}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .banner{background:#3a2a10;color:#ffd699}}
+:root[data-theme=dark] .banner{background:#3a2a10;color:#ffd699}
 footer{color:var(--ink-3);font-size:12px;text-align:center;margin-top:28px}
 .sr{position:absolute;left:-9999px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
@@ -247,7 +257,8 @@ code{background:var(--surface-2);padding:1px 5px;border-radius:5px;font-size:12.
 .scan-info dt{color:var(--ink-2)} .scan-info dd{margin:0;font-weight:550;min-width:0;overflow-wrap:anywhere}
 .scan-info details{margin-top:8px;font-size:13px}
 .warnbox{background:#fff4e5;color:#7a4a00;border-radius:9px;padding:8px 10px;font-size:13px;margin-bottom:8px}
-@media (prefers-color-scheme:dark){.warnbox{background:#3a2a10;color:#ffd699}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .warnbox{background:#3a2a10;color:#ffd699}}
+:root[data-theme=dark] .warnbox{background:#3a2a10;color:#ffd699}
 details summary{cursor:pointer;color:var(--ink-2);font-size:13px}
 .ocr{white-space:pre-wrap;font-size:12px;max-height:300px;overflow:auto;background:var(--surface-2);padding:10px;border-radius:8px}
 
@@ -309,4 +320,48 @@ dialog.sheet.small{width:min(440px,100vw)}
 .toast.warn{background:#7a4a00;color:#fff}
 textarea.ocr{width:100%;border:1px solid var(--axis);font-family:ui-monospace,Menlo,monospace;color:var(--ink);resize:vertical}
 .steps{margin:8px 0 10px 18px;padding:0;font-size:13.5px;line-height:1.6}
-@media print{.nav,.toast,#v-add,#v-scan,#v-tx,#v-more{display:none!important}}
+/* ---------------------------------------------------- navigator periode (A3) */
+.home-head{align-items:center}
+.pnav{display:flex;align-items:center;gap:6px;min-width:0}
+.pn-arrow{width:40px;height:40px;border-radius:12px;border:1px solid var(--ring);background:var(--surface);color:var(--ink);
+  font-size:24px;line-height:1;cursor:pointer;display:grid;place-items:center;flex:none;transition:background .15s,transform .1s}
+.pn-arrow:hover:not(:disabled){background:var(--surface-2)}
+.pn-arrow:active:not(:disabled){transform:scale(.94)}
+.pn-arrow:disabled{opacity:.3;cursor:default}
+.pn-mid{min-width:0;text-align:center;padding:0 4px}
+.pn-label{font-size:20px;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
+.pn-mid .sub{white-space:nowrap}
+@media (max-width:640px){
+  .home-head{flex-direction:column;align-items:stretch}
+  .pnav{justify-content:space-between}
+  .pn-mid{flex:1}
+  #periodSeg{width:100%}
+  #periodSeg button{flex:1}
+}
+
+/* ---------------------------------------------------- A11: kerangka saat memuat, animasi, tarik-segarkan */
+@keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+#v-home.is-loading .card{position:relative;overflow:hidden}
+#v-home.is-loading .card::after{content:"";position:absolute;inset:0;border-radius:inherit;z-index:2;
+  background:linear-gradient(90deg,var(--surface) 25%,var(--surface-2) 50%,var(--surface) 75%);background-size:200% 100%;
+  animation:shimmer 1.1s linear infinite}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes slideL{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+@keyframes slideR{from{opacity:0;transform:translateX(-24px)}to{opacity:1;transform:none}}
+#v-home.anim > :not(header){animation:fadeUp .32s ease both}
+#v-home.anim-l > :not(header){animation:slideL .28s ease both}
+#v-home.anim-r > :not(header){animation:slideR .28s ease both}
+.view:not([hidden]){animation:fadeUp .22s ease both}
+.card{transition:box-shadow .2s ease}
+@media (hover:hover){.card:hover{box-shadow:0 0 0 1px var(--ring),0 6px 20px rgba(0,0,0,.06)}}
+dialog[open]{animation:fadeUp .18s ease both}
+@keyframes sheetUp{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+@media (max-width:640px){dialog.sheet[open]{animation:sheetUp .22s cubic-bezier(.2,.8,.2,1) both}}
+.ptr{position:fixed;top:calc(8px + env(safe-area-inset-top));left:50%;z-index:60;width:40px;height:40px;margin-left:-20px;
+  border-radius:50%;background:var(--surface);box-shadow:0 2px 10px rgba(0,0,0,.18);display:grid;place-items:center;
+  color:var(--accent);font-size:22px;opacity:0;transform:translateY(-60px);pointer-events:none}
+.ptr.spin span{display:inline-block;animation:spin .7s linear infinite}
+html,body{overscroll-behavior-y:contain}
+#themeSeg{flex-wrap:nowrap}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media print{.nav,.toast,.ptr,.pn-arrow,#v-add,#v-scan,#v-tx,#v-more{display:none!important}}
