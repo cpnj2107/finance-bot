@@ -1,8 +1,8 @@
 // Service worker: aplikasi tetap terbuka cepat & tampilan dasar tersedia saat sinyal lemah.
 // Data keuangan (/api, /receipt, /export) TIDAK pernah disimpan di cache perangkat.
-const CACHE = "keuangan-shell-v1";
+const CACHE = "keuangan-shell-v2";
 const SHELL = ["/", "/static/app.css", "/static/theme.js", "/static/core.js", "/static/dashboard.js", "/static/app.js",
-  "/static/chart.umd.min.js", "/static/icons/icon-192.png", "/manifest.webmanifest"];
+  "/static/chart.umd.min.js", "/static/fonts/plus-jakarta-sans.woff2", "/static/icons/icon-192.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => Promise.all(SHELL.map(u => c.add(u).catch(() => {})))).then(() => self.skipWaiting()));

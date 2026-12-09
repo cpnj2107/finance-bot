@@ -24,14 +24,14 @@ const App = {
   },
   async showLogin() {
     $("#boot").hidden = true; $("#app").hidden = true; $("#login").hidden = false;
-    ["#loginPass", "#loginStep1", "#loginStep2"].forEach(s => $(s).hidden = true); $("#loginMsg").textContent = "";
+    ["#loginPass", "#loginStep1", "#loginStep2"].forEach(s => $(s).hidden = true); $("#loginMsg").textContent = ""; $("#loginTitle").textContent = "Masuk";
     let mode = "telegram";
     try { mode = (await api("/api/auth")).mode; } catch { /* pakai bawaan */ }
     if (mode === "passcode") {
-      $("#loginSub").textContent = "Masukkan passcode Anda.";
+      $("#loginSub").textContent = "Masukkan passcode kamu.";
       $("#loginPass").hidden = false; $("#passcode").value = ""; $("#passcode").focus();
     } else {
-      $("#loginSub").textContent = "Masuk dengan kode yang dikirim bot Telegram Anda. Tanpa password.";
+      $("#loginSub").textContent = "Bot akan mengirim kode 6 angka ke Telegram kamu. Tanpa password.";
       $("#loginStep1").hidden = false;
     }
   },
@@ -99,8 +99,8 @@ function txForm(form, d, { mode, onSubmit, onDelete, receiptId }) {
     <p class="err" role="alert"></p>
     <div class="actions">
       <button type="submit" class="btn primary block">${mode === "edit" ? "Simpan perubahan" : "Simpan"}</button>
-      ${receiptId ? `<button type="button" class="btn" data-act="receipt">🧾 Bukti</button>` : ""}
-      ${mode === "edit" ? `<button type="button" class="btn danger" data-act="delete">🗑 Hapus</button>` : ""}
+      ${receiptId ? `<button type="button" class="btn" data-act="receipt">Lihat bukti</button>` : ""}
+      ${mode === "edit" ? `<button type="button" class="btn danger" data-act="delete">Hapus</button>` : ""}
     </div>`;
   const F = n => form.elements[n];
   const newAcc = d.account_id === "new" && d.new_account
@@ -188,12 +188,14 @@ const Add = {
       try {
         const r = await api("/api/quick", { method: "POST", body: { text } });
         if (my !== seq) return;
-        prev.innerHTML = r.items.map(i => `<div class="qi"><span>${i.type === "transfer" ? "🔁 " + esc(i.account) + " → " + esc(i.to_account) : esc(i.icon) + " " + esc(i.category) + " · " + esc(i.account)}<small>${esc(i.note)} · ${fmtDate(i.date)}</small></span>
+        prev.innerHTML = r.items.map(i => `<div class="qi"><span>${i.type === "transfer" ? "Pindah dana, " + esc(i.account) + " ke " + esc(i.to_account) : esc(i.category) + ", " + esc(i.account)}<small>${esc(i.note)}, ${fmtDate(i.date)}</small></span>
           <b class="num ${i.type === "income" ? "inc" : ""}">${i.type === "income" ? "+" : i.type === "expense" ? "−" : ""}${fmtRp(i.amount)}</b></div>`).join("");
         btn.disabled = false; btn.textContent = r.items.length > 1 ? `Simpan ${r.items.length} transaksi` : "Simpan";
       } catch (e) { if (my === seq) { prev.innerHTML = `<div class="qi muted">${esc(e.message)}</div>`; btn.disabled = true; } }
     };
     ta.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(preview, 350); });
+    $("#quickEx").addEventListener("click", e => { const b = e.target.closest(".ex"); if (!b) return;
+      ta.value = b.textContent; ta.focus(); ta.dispatchEvent(new Event("input")); });
     ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !btn.disabled) { e.preventDefault(); $("#quickForm").requestSubmit(); } });
     $("#quickForm").addEventListener("submit", async e => {
       e.preventDefault(); if (btn.disabled) return; btn.disabled = true;
@@ -254,7 +256,7 @@ const Scan = {
   },
   show(r) {
     this.stage("result");
-    $("#scanThumb").innerHTML = this.objUrl ? `<img src="${this.objUrl}" alt="Foto yang dipindai">` : `<div class="pdf">📄 PDF</div>`;
+    $("#scanThumb").innerHTML = this.objUrl ? `<img src="${this.objUrl}" alt="Foto yang dipindai">` : `<div class="pdf">PDF</div>`;
     const conf = r.confidence >= .75 ? ["st-good", "Yakin"] : r.confidence >= .45 ? ["st-warn", "Cukup yakin"] : ["st-bad", "Kurang yakin, mohon cek"];
     const rows = [
       ["Jenis", DOC_LBL[r.doc_type] || r.doc_type],
@@ -265,13 +267,14 @@ const Scan = {
       r.draft.fee && ["Biaya admin", fmtRp(r.draft.fee) + " (dicatat terpisah)"],
       r.account_reason && ["Dompet", esc(r.account_reason)],
     ].filter(Boolean);
-    $("#scanInfo").innerHTML = (r.duplicate_of ? `<div class="warnbox">⚠️ Sepertinya sudah pernah dicatat (transaksi #${r.duplicate_of}). Periksa dulu agar tidak dobel.</div>` : "") +
+    const who = r.merchant ? `<div class="scan-who">${esc(r.merchant)}</div>` : "";
+    $("#scanInfo").innerHTML = `<div class="scan-lbl">Terbaca dari ${esc((DOC_LBL[r.doc_type] || "dokumen").toLowerCase())}</div><div class="scan-amt num">${fmtRp(r.draft.amount || 0)}</div>${who}` + (r.duplicate_of ? `<div class="warnbox">Sepertinya sudah pernah dicatat (transaksi #${r.duplicate_of}). Periksa dulu agar tidak dobel.</div>` : "") +
       `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>` +
       (r.items.length ? `<details><summary>${r.items.length} item terbaca</summary><table>${r.items.map(([n, v]) => `<tr><td>${esc(n)}</td><td class="r num">${fmtRp(v)}</td></tr>`).join("")}</table></details>` : "") +
       (r.notes.length ? `<p class="hint">${r.notes.map(esc).join("<br>")}</p>` : "");
     if (r.alternatives && r.alternatives.length) {
       const box = document.createElement("div"); box.className = "warnbox altpick";
-      box.innerHTML = "⚠️ Angka total terbaca berbeda. Pilih yang sesuai struk: " +
+      box.innerHTML = "Angka total terbaca berbeda. Pilih yang sesuai struk: " +
         [r.draft.amount].concat(r.alternatives).map(a => `<button type="button" class="chip" data-amt="${a}">${fmtRp(a)}</button>`).join(" ");
       box.addEventListener("click", e => {
         const b = e.target.closest("[data-amt]"); if (!b) return;
@@ -308,23 +311,25 @@ const Tx = {
       const d = await api("/api/tx?" + this.params());
       this.rows = reset ? d.rows : this.rows.concat(d.rows); this.more = d.has_more;
       $("#txHint").textContent = `${d.count} transaksi`;
-      $("#txSum").innerHTML = `<span>Keluar <b class="num">${fmtRp(d.sum_expense)}</b></span><span>Masuk <b class="num inc">${fmtRp(d.sum_income)}</b></span>`;
+      $("#txSum").innerHTML = `<span>Uang keluar<b class="num c-out">${fmtRp(d.sum_expense)}</b></span><span>Uang masuk<b class="num c-in">${fmtRp(d.sum_income)}</b></span>`;
       this.render();
     } catch (e) { if (e.status !== 401) $("#txList").innerHTML = `<div class="empty">Gagal memuat: ${esc(e.message)}</div>`; }
   },
   render() {
-    if (!this.rows.length) { $("#txList").innerHTML = `<div class="empty">Tidak ada transaksi.<br><button class="btn" data-go="add">＋ Catat transaksi</button></div>`; $("#moreBtn").hidden = true; return; }
+    if (!this.rows.length) { $("#txList").innerHTML = `<div class="empty">Tidak ada transaksi.<br><button class="btn" data-go="add">Catat transaksi</button></div>`; $("#moreBtn").hidden = true; return; }
     const groups = [];
     this.rows.forEach(t => { const g = groups[groups.length - 1]; if (g && g.date === t.date) g.items.push(t); else groups.push({ date: t.date, items: [t] }); });
-    const src = { ocr: "🧾", import: "📥", recurring: "🔁", debt: "🤝" };
+    const src = { ocr: "dari struk", import: "dari Gmail", recurring: "rutin", debt: "hutang" };
+    const today = todayISO();
     $("#txList").innerHTML = groups.map(g => {
       const net = g.items.reduce((a, t) => a + (t.type === "income" ? t.amount : t.type === "expense" ? -t.amount : 0), 0);
       const dd = new Date(g.date + "T00:00:00");
-      return `<div class="day"><div class="day-h"><span>${dd.toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric" })}</span><span class="num">${net > 0 ? "+" : ""}${fmtRp(net)}</span></div>` +
-        g.items.map(t => `<button class="txi" data-id="${t.id}">
-          <span class="ic">${t.type === "transfer" ? "🔁" : esc(t.icon || "•")}</span>
-          <span class="mid"><b>${esc(t.note || "-")}</b><small>${t.type === "transfer" ? "Transfer · " + esc(t.account) + " → " + esc(t.to_account) : esc(t.category || "-") + " · " + esc(t.account || "-")}${src[t.source] ? " · " + src[t.source] : ""}${t.by ? " · ✍️ " + esc(t.by.split(" ")[0]) : ""}</small></span>
-          <span class="num amt-${t.type}">${t.type === "income" ? "+" : t.type === "expense" ? "−" : ""}${fmtRp(t.amount)}</span></button>`).join("") + "</div>";
+      const lbl = (g.date === today ? "Hari ini, " : "") + dd.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "short", year: "numeric" });
+      return `<div class="day"><div class="day-h"><span>${lbl}</span><span class="num">${net > 0 ? "+" : ""}${fmtRp(net)}</span></div>` +
+        g.items.map(t => { const extra = [src[t.source], t.by ? "oleh " + t.by.split(" ")[0] : ""].filter(Boolean).join(", ");
+          return `<button class="txi" data-id="${t.id}">
+          <span class="mid"><b>${esc(t.note || "-")}</b><small>${t.type === "transfer" ? "Pindah dana, " + esc(t.account) + " ke " + esc(t.to_account) : esc(t.category || "-") + ", " + esc(t.account || "-")}</small></span>
+          <span class="r"><span class="num amt-${t.type}">${t.type === "income" ? "+" : t.type === "expense" ? "−" : ""}${fmtRp(t.amount)}</span>${extra ? `<small>${esc(extra)}</small>` : ""}</span></button>`; }).join("") + "</div>";
     }).join("");
     $("#moreBtn").hidden = !this.more;
   },
@@ -341,7 +346,7 @@ const Tx = {
         catch (e) { toast("❌ " + esc(e.message), "err"); } } });
     if (t.items && t.items.length) {
       const det = document.createElement("details"); det.className = "items";
-      det.innerHTML = `<summary>🧾 ${t.items.length} barang di struk</summary><table>${t.items.map(i =>
+      det.innerHTML = `<summary>${t.items.length} barang di struk</summary><table>${t.items.map(i =>
         `<tr><td>${esc(i.name)}${i.qty && i.qty !== 1 ? " ×" + i.qty : ""}</td><td class="r num">${fmtRp(i.amount)}</td></tr>`).join("")}</table>`;
       $("#editForm").insertBefore(det, $("#editForm .actions"));
     }
@@ -373,8 +378,8 @@ function ask(title, html, onSubmit, submitLabel = "Simpan") {
 const More = {
   async render() {
     const accs = activeAccounts();
-    $("#accList").innerHTML = accs.map(a => `<button class="acc acc-btn" data-acc="${a.id}"><span class="n"><span class="ic">${esc(a.icon)}</span>
-      <span><span>${esc(a.name)}${a.default ? '<span class="tag">default</span>' : ""}</span><span class="k">${KIND_LBL[a.kind] || a.kind}</span></span></span>
+    $("#accList").innerHTML = accs.map(a => `<button class="acc acc-btn" data-acc="${a.id}">
+      <span><span>${esc(a.name)}${a.default ? '<span class="tag">default</span>' : ""}</span><span class="k">${KIND_LBL[a.kind] || a.kind}</span></span>
       <span class="num ${a.balance < 0 ? "neg" : ""}">${fmtRp(a.balance)}</span></button>`).join("") +
       `<div class="acc"><strong>Total</strong><strong class="num">${fmtRp(accs.reduce((s, a) => s + a.balance, 0))}</strong></div>`;
     if (!this.dirtyBud && this.budgets) return this.renderBud();
@@ -383,18 +388,18 @@ const More = {
   },
   renderBud() {
     $("#budList").innerHTML = this.budgets.length ? this.budgets.map(b => `<button class="acc acc-btn" data-bud="${b.category_id ?? "total"}" data-amt="${b.amount}">
-      <span>${esc(b.icon)} ${esc(b.name)}<span class="k">terpakai ${fmtRp(b.spent)} (${Math.round(b.ratio * 100)}%)</span></span><span class="num">${fmtRp(b.amount)}</span></button>`).join("")
+      <span>${esc(b.name)}<span class="k">terpakai ${fmtRp(b.spent)} (${Math.round(b.ratio * 100)}%)</span></span><span class="num">${fmtRp(b.amount)}</span></button>`).join("")
       : `<div class="empty">Belum ada budget. Tambahkan supaya diberi peringatan saat hampir habis.</div>`;
   },
   account(id) {
     const a = App.meta.accounts.find(x => x.id === +id);
-    const f = ask(`${a.icon} ${a.name}`, `
+    const f = ask(a.name, `
       <p class="hint">Saldo tercatat: <b class="num">${fmtRp(a.balance)}</b></p>
       <label class="lbl">Saldo sebenarnya sekarang (lihat di aplikasi bank / dompet)</label>
       <div class="amt"><span>Rp</span><input name="bal" inputmode="decimal" placeholder="${fmtInput(Math.max(0, a.balance))}"></div>
       <p class="hint">Koreksi saldo tidak dihitung sebagai pemasukan/pengeluaran.</p>
-      <div class="row-btns">${a.default ? "" : '<button type="button" class="btn" data-a="default">⭐ Jadikan default</button>'}
-        <button type="button" class="btn danger" data-a="archive">🗄 Arsipkan</button></div>`,
+      <div class="row-btns">${a.default ? "" : '<button type="button" class="btn" data-a="default">Jadikan default</button>'}
+        <button type="button" class="btn danger" data-a="archive">Arsipkan</button></div>`,
       async f2 => { const raw = f2.elements.bal.value.trim(), neg = raw.startsWith("-");
         const v = raw.replace(/^-/, "") === "0" ? 0 : parseAmt(raw.replace(/^-/, ""));
         if (v === null) throw new Error("Isi saldo yang benar, mis. 1.250.000");
@@ -417,9 +422,9 @@ const More = {
   budget(cat, amount) {
     const isNew = cat === undefined;
     const f = ask(isNew ? "Budget baru" : "Ubah budget", `
-      <label class="lbl">Kategori</label><select name="cat" ${isNew ? "" : "disabled"}><option value="total">🧮 Total semua pengeluaran</option>${catOptions("expense", false, cat === "total" ? null : +cat)}</select>
+      <label class="lbl">Kategori</label><select name="cat" ${isNew ? "" : "disabled"}><option value="total">Total semua pengeluaran</option>${catOptions("expense", false, cat === "total" ? null : +cat)}</select>
       <label class="lbl">Batas per bulan</label><div class="amt"><span>Rp</span><input name="amount" inputmode="decimal" required value="${amount ? fmtInput(amount) : ""}" placeholder="mis. 1,5jt"></div>
-      ${isNew ? "" : '<div class="row-btns"><button type="button" class="btn danger" data-a="del">🗑 Hapus budget</button></div>'}`,
+      ${isNew ? "" : '<div class="row-btns"><button type="button" class="btn danger" data-a="del">Hapus budget</button></div>'}`,
       async f2 => { const v = parseAmt(f2.elements.amount.value); if (!v) throw new Error("Isi nominal budget");
         await api("/api/budgets", { method: "POST", body: { category_id: f2.elements.cat.value, amount: v } });
         toast("✅ Budget disimpan", "ok"); this.dirtyBud = true; App.touch(); this.render(); this.dirtyBud = false; });
@@ -439,7 +444,7 @@ const More = {
     $("#gmailBtn").addEventListener("click", async () => {
       if (!$("#gmailBox").hidden && !confirm("Buat skrip baru? Skrip lama di Gmail akan berhenti berfungsi.")) return;
       try { const r = await api("/api/gmail", { method: "POST", body: {} });
-        $("#gmailScript").value = r.script; $("#gmailBox").hidden = false; $("#gmailBtn").textContent = "🔄 Buat ulang skrip"; }
+        $("#gmailScript").value = r.script; $("#gmailBox").hidden = false; $("#gmailBtn").textContent = "Buat ulang skrip"; }
       catch (e) { toast("❌ " + esc(e.message), "err"); }
     });
     $("#gmailCopy").addEventListener("click", async () => {
@@ -455,7 +460,7 @@ function initLogin() {
   const send = async () => {
     const b = $("#sendCode"); b.disabled = true; $("#resend").disabled = true; msg("Mengirim kode…");
     try { const r = await api("/api/login/request", { method: "POST", body: {} });
-      msg(r.message); $("#loginStep1").hidden = true; $("#loginStep2").hidden = false; $("#code").value = ""; $("#code").focus(); }
+      msg(r.message); $("#loginTitle").textContent = "Masukkan kode"; $("#loginStep1").hidden = true; $("#loginStep2").hidden = false; $("#code").value = ""; $("#code").focus(); }
     catch (e) { msg(e.message); }
     finally { b.disabled = false; setTimeout(() => $("#resend").disabled = false, 30000); }
   };
@@ -484,7 +489,7 @@ function applyTheme(t) {
   try { localStorage.setItem("fb_theme", t); } catch (e) { /* abaikan */ }
   $$("#themeSeg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.t === t));
   const dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
-  document.querySelector('meta[name="theme-color"]').content = dark ? "#191919" : css("--accent") || "#2370cd";
+  const meta = document.querySelector('meta[name="theme-color"]'); meta.content = dark ? "#0D1714" : (meta.dataset.light || "#12302A");
   if (window.Dash) Dash.rerender();
 }
 $$("#themeSeg button").forEach(b => b.addEventListener("click", () => applyTheme(b.dataset.t)));

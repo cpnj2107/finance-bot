@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import config, reports, webapi, webauth
+from . import config, insights, reports, webapi, webauth
 from .db import DB
 from .exporter import export_excel
 from .utils import NAMA_BULAN, month_range, period_range, today
@@ -195,6 +195,8 @@ def summary(db: DB, uid: int, q: dict) -> dict:
                   "next": r["next_date"], "icon": r["cat_icon"] or ""} for r in db.recurring(uid)][:6]
 
     insight_html = reports.insights(db, uid, ref).replace("\n", "<br>")
+    pace = insights.pace(db, uid, ref, ref == t, budgets)
+    home = insights.home(db, uid, ref, budgets)
 
     # ---------- perbandingan kategori: periode ini vs periode pembanding
     cur_c = {c["id"]: c for c in db.by_category(uid, s, min(e, t) if s <= t else e, "expense")}
@@ -268,6 +270,8 @@ def summary(db: DB, uid: int, q: dict) -> dict:
                    "amount": d["amount"], "due": d["due"], "note": d["note"]} for d in debts],
         "recurring": recurring,
         "insight_html": insight_html,
+        "pace": pace,
+        "insights": home,
         "generated_at": time.strftime("%H:%M:%S"),
     }
 
