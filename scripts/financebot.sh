@@ -406,7 +406,7 @@ PYEOF
           || { echo "Versi aplikasi di VPS belum mendukung pesan suara. Jalankan dulu: sudo financebot cek-update (tunggu 2 menit)"; exit 1; }
         mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
         echo "== Pesan suara: pengenal suara Whisper (gratis, berjalan di VPS ini, tanpa API luar) =="
-        echo "RAM VPS ${mem} MB. Model 'small' memakai ±700 MB saat dipakai dan dilepas otomatis setelah 20 menit diam."
+        echo "RAM VPS ${mem} MB. Model small memakai ±700 MB dan selalu siaga supaya pesan suara langsung diproses."
         (( mem >= 1800 )) || { read -rp "RAM kurang dari 2 GB; tetap pasang? (y/n) [n]: " yn; [[ "$yn" =~ ^[yY] ]] || exit 1; }
         echo "1/3 Memasang library (±400 MB, 1–3 menit)…"
         "$APP_DIR/.venv/bin/pip" install --progress-bar off -r "$APP_DIR/requirements-voice.txt" 2>&1 \

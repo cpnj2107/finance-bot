@@ -272,7 +272,7 @@ Bot menampilkan teks yang terdengar beserta transaksinya, lalu Anda tekan **Simp
 
 - Pengenal suara: Whisper (faster-whisper) berjalan **lokal di VPS**. Gratis, tanpa API luar, tanpa LLM.
 - Satu layanan (`financebot-stt`) dipakai bersama oleh semua bot. Model dimuat saat ada pesan suara dan
-  dilepas dari RAM setelah 20 menit tidak dipakai.
+  selalu siaga di memori supaya pesan suara langsung diproses.
 - Angka lisan diubah otomatis: "satu setengah juta" → 1.500.000, "dua juta lima ratus ribu" → 2.500.000.
 - Beberapa transaksi dalam satu pesan dipisah dengan koma / "dan" / "terus". Dompet bisa disebut dengan
   "pakai/via/dari &lt;nama dompet&gt;".

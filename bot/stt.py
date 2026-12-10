@@ -78,7 +78,9 @@ def available(timeout: float = 2) -> bool:
 class Engine:
     def __init__(self):
         self.model_name = os.getenv("VOICE_MODEL", "small").strip() or "small"
-        self.idle_sec = int(float(os.getenv("VOICE_IDLE_MIN", "20") or 20) * 60)
+        # 0 = model selalu siaga (bawaan): pesan suara langsung diproses tanpa jeda memuat model
+        self.idle_sec = int(float(os.getenv("VOICE_IDLE_MIN", "0") or 0) * 60)
+        self.beam = max(1, int(os.getenv("VOICE_BEAM", "1") or 1))
         self.threads = int(os.getenv("VOICE_THREADS", "0") or 0) or max(1, (os.cpu_count() or 2))
         self.cache = os.getenv("VOICE_CACHE", "").strip() or str(BASE_DIR / "data" / "whisper")
         self.model = None
@@ -99,20 +101,29 @@ class Engine:
         return self.model
 
     def transcribe(self, path: str) -> dict:
+        t_wait = time.time()
         with self.lock:
+            t_load = time.time()
+            was_loaded = self.model is not None
             model = self.load()
             t0 = time.time()
-            segs, info = model.transcribe(path, language="id", beam_size=3, vad_filter=True,
-                                          initial_prompt=PROMPT, condition_on_previous_text=False)
+            segs, info = model.transcribe(path, language="id", beam_size=self.beam, vad_filter=True,
+                                          initial_prompt=PROMPT, condition_on_previous_text=False,
+                                          without_timestamps=True)
             text = " ".join(s.text.strip() for s in segs).strip()
             self.last_used = time.time()
-            return {"text": text, "seconds": round(time.time() - t0, 1),
-                    "duration": round(getattr(info, "duration", 0) or 0, 1), "model": self.model_name}
+            res = {"text": text, "seconds": round(time.time() - t0, 1),
+                   "load_seconds": 0.0 if was_loaded else round(t0 - t_load, 1),
+                   "wait_seconds": round(t_load - t_wait, 1),
+                   "duration": round(getattr(info, "duration", 0) or 0, 1), "model": self.model_name}
+        log.info("Suara %.1f dtk: antre %.1f + muat model %.1f + transkripsi %.1f dtk", res["duration"],
+                 res["wait_seconds"], res["load_seconds"], res["seconds"])
+        return res
 
     def _reaper(self):
         while True:
             time.sleep(60)
-            if self.model is not None and time.time() - self.last_used > self.idle_sec:
+            if self.idle_sec > 0 and self.model is not None and time.time() - self.last_used > self.idle_sec:
                 with self.lock:
                     if self.model is not None and time.time() - self.last_used > self.idle_sec:
                         self.model = None
@@ -179,6 +190,14 @@ def serve():
     global ENGINE
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s stt: %(message)s")
     ENGINE = Engine()
+    if os.getenv("VOICE_PRELOAD", "1") != "0":   # muat model sejak awal: pesan suara pertama tidak menunggu
+        def _preload():
+            try:
+                with ENGINE.lock:
+                    ENGINE.load()
+            except Exception:  # noqa: BLE001
+                log.exception("Model suara gagal dimuat saat layanan menyala")
+        threading.Thread(target=_preload, daemon=True).start()
     port = int(STT_URL.rsplit(":", 1)[-1].split("/")[0])
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     log.info("Layanan suara siap di 127.0.0.1:%d (model %s, %d thread)", port, ENGINE.model_name, ENGINE.threads)
