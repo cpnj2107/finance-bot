@@ -262,3 +262,64 @@ def test_question_via_chat_not_recorded(app_env):
 
     asyncio.run(run())
     assert d.q1("SELECT COUNT(*) n FROM transactions")["n"] == 2
+
+
+# ------------------------------------------------------------------ struk minimarket: nomor kontak, versi, hitungan
+MINI = """ALFAMIDI CONTOH
+JL. CONTOH RAYA 1 RT. 001/002
+KRITIK & SARAN:1500123, CS@CONTOH.CO.ID
+WA/SMS : 081100000000
+Total Item 1 {item}
+SEDEKAH KEMANUSIAAN BAZNAS 173
+Total Belanja {total}
+Tunai 100,000
+Kembalian {kembali}
+Tgl. 10-12-2026 07:24:40 V.2026.7.1
+NPWP : 01.234.567.8-901.000"""
+
+
+def test_contact_numbers_never_amount():
+    # total tidak terbaca sama sekali -> jangan ambil nomor layanan konsumen / NPWP
+    r = parse_receipt(MINI.format(item="", total="", kembali=""))
+    assert r.amount not in (1500123, 1234567, 81100000000)
+    r = parse_receipt(MINI.format(item="26,827", total="27,000", kembali="73,000"))
+    assert r.amount == 27000
+
+
+def test_version_string_is_not_date(monkeypatch):
+    import bot.receipt_parser as rp
+    monkeypatch.setattr(rp, "today", lambda: date(2026, 12, 10))
+    assert rp.find_date("Tgl. 10-12-2026 07:24:40 V.2026.7.1") == date(2026, 12, 10)
+    assert rp.find_date("V.2026.7.1") is None
+
+
+def test_logic_votes_fix_misread_digit():
+    """'27,000' terbaca '21,000' di sebagian besar varian: hitungan (total >= Total Item) memilih yang benar."""
+    good = MINI.format(item="26,827", total="27,000", kembali="")
+    bad = MINI.format(item="26,827", total="21,000", kembali="")
+    res = OCRResult(text=bad, confidence=63, image_hash="h", method="x",
+                    variants=[(bad, 63, "a"), (bad, 43, "b"), (good, 47, "c"), (bad, 46, "d"), (good, 56, "e")])
+    r = parse_ocr(res)
+    assert r.amount == 27000
+    assert any("sedekah" in n.lower() and "173" in n for n in r.notes)
+
+
+def test_deskew_tilted_photo():
+    """Foto miring di atas latar bertekstur: baris teks diluruskan (sudut ditemukan lewat profil proyeksi)."""
+    import cv2
+    import numpy as np
+
+    from bot import ocr
+    rng = np.random.default_rng(1)
+    img = (rng.integers(150, 230, (900, 700))).astype(np.uint8)          # latar karpet
+    cv2.rectangle(img, (150, 80), (550, 820), 250, -1)                    # kertas
+    for i, y in enumerate(range(130, 800, 40)):
+        cv2.putText(img, f"BARIS {i:02d}  12,345", (170, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 20, 2)
+    M = cv2.getRotationMatrix2D((350, 450), 6, 1.0)
+    tilted = cv2.warpAffine(img, M, (700, 900), borderMode=cv2.BORDER_REPLICATE)
+    fixed = ocr._deskew(tilted)
+    assert fixed.shape != tilted.shape                                   # diputar (kanvas diperluas)
+    bw = cv2.adaptiveThreshold(fixed, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
+    s = 800 / max(bw.shape)
+    bw = cv2.resize(bw, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bw
+    assert ocr._skew_score(bw, 0) >= max(ocr._skew_score(bw, a) for a in (-3, -1.5, 1.5, 3))

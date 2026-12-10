@@ -73,22 +73,39 @@ def perceptual_hash(data: bytes) -> str:
         return hashlib.sha1(data).hexdigest()[:16]
 
 
+def _skew_score(bw: np.ndarray, angle: float) -> float:
+    h, w = bw.shape
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+    r = cv2.warpAffine(bw, M, (w, h), flags=cv2.INTER_NEAREST, borderValue=0)
+    return float(np.var(np.diff(r.sum(axis=1, dtype=np.float64))))
+
+
 def _deskew(gray: np.ndarray) -> np.ndarray:
+    """Luruskan foto miring dengan profil proyeksi: pilih sudut (±12°) yang membuat baris teks paling rata.
+    Tidak terpengaruh tekstur latar belakang (karpet, meja) seperti metode minAreaRect."""
     try:
-        inv = cv2.bitwise_not(gray)
-        thr = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
-        coords = np.column_stack(np.where(thr > 0))
-        if len(coords) < 100:
-            return gray
-        angle = cv2.minAreaRect(coords)[-1]
-        angle = -(90 + angle) if angle < -45 else -angle
-        if angle > 45:
-            angle -= 90
-        if abs(angle) < 0.5 or abs(angle) > 15:
-            return gray
         h, w = gray.shape
-        M = cv2.getRotationMatrix2D((w // 2, h // 2), angle, 1.0)
-        return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        s = 800 / max(h, w)
+        g = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else gray
+        bw = cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
+        base = _skew_score(bw, 0.0)
+        best, angle = base, 0.0
+        for a in np.arange(-12, 12.001, 0.5):
+            sc = _skew_score(bw, float(a))
+            if sc > best:
+                best, angle = sc, float(a)
+        for a in np.arange(angle - 0.4, angle + 0.401, 0.1):
+            sc = _skew_score(bw, float(a))
+            if sc > best:
+                best, angle = sc, float(a)
+        if abs(angle) < 0.4 or best < base * 1.03:
+            return gray
+        M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+        cos, sin = abs(M[0, 0]), abs(M[0, 1])
+        nw, nh = int(h * sin + w * cos), int(h * cos + w * sin)
+        M[0, 2] += nw / 2 - w / 2
+        M[1, 2] += nh / 2 - h / 2
+        return cv2.warpAffine(gray, M, (nw, nh), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     except Exception:
         return gray
 

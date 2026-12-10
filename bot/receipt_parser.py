@@ -179,6 +179,14 @@ def _clean_lines(text: str) -> list[str]:
 
 
 # ------------------------------------------------------------------ extractors
+# baris kontak/identitas toko: angkanya nomor telepon, NPWP, kode pos — bukan nominal
+CONTACT_LINE = re.compile(
+    r"kritik|saran|telp|tlp|\btel\b|phone|wa\s*/\s*sms|whats\s*app|\bwa\s*[:.]|\bsms\b|hotline|call\s*cent|"
+    r"customer\s*(?:care|service)|layanan\s*(?:konsumen|pelanggan)|pengaduan|npwp|\bfax\b|e-?mail|@|www\.|"
+    r"\.co\.id|\.com\b|kode\s*pos|\bjl\.?\s|\bjalan\b|\brt\.?\s*\d|\brw\.?\s*\d|kav\.|alfacare|halo\s*\w+care",
+    re.I)
+
+
 def find_total(lines: list[str]) -> tuple[float | None, str, float]:
     """Return (nilai, baris, skor_keyakinan)."""
     candidates: list[tuple[float, float, str]] = []  # (skor, nilai, baris)
@@ -217,9 +225,11 @@ def find_total(lines: list[str]) -> tuple[float | None, str, float]:
     # fallback: angka berformat rupiah terbesar, tapi abaikan baris tunai/kembalian/saldo
     best = None
     for ln in lines:
-        if EXCLUDE_KEYS.search(ln):
+        if EXCLUDE_KEYS.search(ln) or CONTACT_LINE.search(ln):
             continue
-        for v in _money_values(ln):
+        # deretan angka polos >= 6 digit (tanpa titik/koma, tanpa Rp) = nomor, bukan nominal
+        clean = re.sub(r"(?<![\d.,])\d{6,}(?![\d.,])", " ", ln) if not re.search(r"rp|idr", ln, re.I) else ln
+        for v in _money_values(clean):
             has_rp = bool(re.search(r"rp|idr", ln, re.I))
             score = v * (1.5 if has_rp else 1)
             if best is None or score > best[0]:
@@ -247,6 +257,8 @@ def find_date(text: str) -> date | None:
     found: list[date] = []
     for rx, kind in DATE_PATTERNS:
         for m in rx.finditer(text):
+            if re.search(r"(?:\bv|ver|versi|version)\s*\.?\s*$", text[max(0, m.start() - 8):m.start()], re.I):
+                continue   # "V.2026.7.1" = versi aplikasi kasir, bukan tanggal
             try:
                 a, b, c = m.groups()
                 if kind == "dmy":
@@ -723,6 +735,7 @@ def parse_ocr(res) -> ReceiptData:
             votes[a] = votes.get(a, 0) + 1 + max(0.0, c) / 100
     if not votes:
         return base
+    sub = _logic_votes(votes, [t for t, _c, _m in variants])
     winner = max(votes, key=lambda a: (votes[a], a == base.amount))
     total_w = sum(votes.values())
     result = base
@@ -738,7 +751,8 @@ def parse_ocr(res) -> ReceiptData:
             if r.date:
                 dates[r.date] = dates.get(r.date, 0) + 1
         if dates:
-            result.date = max(dates, key=dates.get)
+            ref = today()
+            result.date = max(dates, key=lambda d: (dates[d], -abs((ref - d).days)))
             result.notes = [n for n in result.notes if not n.startswith("Tanggal tidak terbaca")]
     if not result.merchant and result.doc_type != "transfer":
         ms: dict = {}
@@ -753,6 +767,11 @@ def parse_ocr(res) -> ReceiptData:
         if a != winner and a not in alts and _close(a, winner):
             alts.append(a)
     share = votes[winner] / total_w
+    donation = winner - sub if sub else 0
+    if 0 < donation < 1000 and any(re.search(r"sedekah|donasi|baznas|round\s*up|pembulatan|kemanusiaan", t, re.I)
+                                   for t, _c, _m in variants):
+        result.notes.append(f"Termasuk sedekah/donasi pembulatan {rupiah_plain(donation)} "
+                            f"(belanja {rupiah_plain(sub)}).")
     result.notes = [n for n in result.notes if not n.startswith("⚠️ Angka total terbaca berbeda")]
     if alts:
         result.alternatives = alts[:3]
@@ -766,3 +785,41 @@ def parse_ocr(res) -> ReceiptData:
     if low:
         result.confidence = min(result.confidence, 0.75)
     return result
+
+
+def _majority(values: list[float]) -> tuple[float | None, int]:
+    cnt: dict[float, int] = {}
+    for v in values:
+        if v:
+            cnt[v] = cnt.get(v, 0) + 1
+    if not cnt:
+        return None, 0
+    v = max(cnt, key=cnt.get)
+    return v, cnt[v]
+
+
+def _logic_votes(votes: dict[float, float], texts: list[str]) -> float | None:
+    """Bukti hitungan dari semua hasil baca: (1) total = tunai − kembalian; (2) total tidak mungkin di bawah
+    jumlah harga barang ('Total Item'/subtotal) bila tidak ada diskon — struk Alfamidi/Indomaret sering
+    membulatkan ke atas untuk donasi, jadi total sedikit di atas subtotal."""
+    subs, cash, change = [], [], []
+    discount = False
+    for t in texts:
+        lines = _clean_lines(t)
+        subs.append(_line_value(lines, r"total\s*item|sub\s*-?\s*total|harga\s*jual"))
+        cash.append(_line_value(lines, r"\btunai\b|\bcash\b", r"kembali|change"))
+        change.append(_line_value(lines, r"kembali|change"))
+        discount = discount or bool(re.search(r"diskon|discount|potongan|hemat|voucher|promo", t, re.I))
+    sub, n_sub = _majority(subs)
+    tun, _ = _majority(cash)
+    kem, _ = _majority(change)
+    if tun and kem and tun > kem and (tun - kem) in votes:
+        votes[tun - kem] += 3
+    if sub and n_sub >= 2 and not discount:
+        for a in list(votes):
+            if a < sub * 0.98:
+                votes[a] *= 0.3                     # di bawah jumlah barang: mustahil tanpa diskon
+            elif a <= sub * 1.15:
+                votes[a] += 2                       # sama/sedikit di atas subtotal (PPN, donasi pembulatan)
+    return sub if n_sub >= 2 else None
+
