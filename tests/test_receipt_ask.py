@@ -360,3 +360,45 @@ def test_far_date_warning_and_open_by_number(app_env, monkeypatch):
 
     asyncio.run(run())
     assert d.q1("SELECT COUNT(*) n FROM transactions")["n"] == 1
+
+
+def test_merchant_fuzzy_and_corporate():
+    from bot.receipt_parser import _clean_lines, find_merchant
+    for text, want in [("ALFANIDI CONTOH RAYA\nJL. CONTOH 1", "Alfamidi"), ("STARBUKS COFFEE\nPlaza", "Starbucks"),
+                       ("xx\nTotal 10,000\nPT MIDI UTAMA INDONESIA TBK", "Alfamidi"),
+                       ("Selamat Datang\nWARUNG BU SRI\nJl x", "Warung Bu Sri"), ("Ca Ga\nTotal 37,000", "")]:
+        assert find_merchant(_clean_lines(text), text) == want, text
+
+
+def test_merchant_learned_from_correction(app_env, monkeypatch):
+    """Nama toko dikoreksi sekali -> struk berikutnya dari toko yang sama otomatis memakai nama itu."""
+    from telegram import Update
+
+    from bot import handlers as h
+    from bot.main import build_app
+    d = app_env
+    head = "KDAI KOPI PAK UJANG\nJL. MERPATI NO 7 RT 01\n"
+    t1 = head + "Total 25,000\nTunai 50,000\nKembali 25,000"
+    t2 = "KDAI KOPI PAK UJANC\nJL. MERPATI NO 7 RT 01\nTotal 18,000"        # OCR sedikit beda
+    texts = iter([t1, t2])
+    monkeypatch.setattr(h, "extract_text", lambda data, fname="", mime="": OCRResult(
+        text=next(texts), confidence=80, image_hash=f"h{id(object())}", method="t"))
+
+    async def run():
+        app = build_app(request=(sim.FakeRequest(), sim.FakeRequest()))
+        await app.initialize()
+        send = lambda u: app.process_update(Update.de_json(u, app.bot))  # noqa: E731
+        await send(sim.upd(text="/start"))
+        await send(sim.upd(photo=SAMPLES / "struk_indomaret.jpg"))
+        tx_card_text = _texts()[-1]
+        assert "Kdai Kopi Pak Ujang" in tx_card_text
+        # koreksi catatan di kartu konfirmasi -> simpan
+        await send(sim.upd(cb=next(b["callback_data"] for b in _buttons() if b["callback_data"].endswith(":note"))))
+        await send(sim.upd(text="Kedai Kopi Pak Ujang"))
+        await send(sim.upd(cb=_cb("ps:")))
+        await send(sim.upd(photo=SAMPLES / "struk_indomaret.jpg"))
+        assert "Kedai Kopi Pak Ujang" in _texts()[-1]
+        await app.shutdown()
+
+    asyncio.run(run())
+    assert [r["note"] for r in d.q("SELECT note FROM transactions")] == ["Kedai Kopi Pak Ujang"]

@@ -1085,12 +1085,17 @@ async def handle_await(update: Update, ctx, awaiting: tuple, text: str):
 
     if kind == "tx":
         db.update_tx(ident, **{field: val})
+        if field == "note":
+            from . import merchants
+            merchants.learn_from_tx(db, uid, ident, val)
         await after_save(update, uid, ident)
     else:
         pend = ctx.user_data.get("pending", {}).get(ident)
         if not pend:
             return await reply(update, "Data struk sudah kedaluwarsa, kirim ulang fotonya ya.")
         pend[field] = val
+        if field == "note":
+            pend["note_edited"] = True
         await show_pending(update, ctx, ident, new=True)
 
 
@@ -1213,6 +1218,8 @@ async def read_document(ctx, uid: int, actor: int, data: bytes, fname: str, mime
 
     # tentukan dompet otomatis dari bank/e-wallet & cara bayar di dokumen
     acc_id, new_acc, acc_reason = choose_account(uid, r, caption)
+    from . import merchants
+    sig = merchants.apply(db, uid, r, ocr.text)
 
     note = r.title
     if r.memo:
@@ -1230,6 +1237,7 @@ async def read_document(ctx, uid: int, actor: int, data: bytes, fname: str, mime
         "confidence": r.confidence, "ocr_conf": ocr.confidence, "notes": r.notes, "cat_conf": conf,
         "amount_line": r.amount_line,
         "alternatives": list(r.alternatives or []),
+        "sig": sig,
     }
     warn = far_date_note(pend["date"])
     if warn:
@@ -1251,6 +1259,13 @@ def _item_cat(uid: int, name: str, fallback: int | None) -> int | None:
     return cat["id"] if conf >= 0.5 else fallback
 
 
+def _learn_pending_name(uid: int, pend: dict) -> None:
+    if pend.get("note_edited") and pend.get("sig") and pend.get("doc_type") != "transfer":
+        from . import merchants
+        merchants.learn(db, uid, pend["sig"], pend["note"])
+        pend["merchant"] = pend["note"][:60]
+
+
 def _ensure_pending_account(uid: int, pend: dict) -> str:
     """Buat dompet baru yang terdeteksi di dokumen (bila perlu). Return teks pemberitahuan."""
     if not (pend.get("new_account") and not pend.get("account_id")):
@@ -1268,6 +1283,7 @@ def _ensure_pending_account(uid: int, pend: dict) -> str:
 def commit_split(uid: int, pend: dict, pl: dict) -> tuple[list[int], str]:
     """Simpan struk sebagai beberapa transaksi per kategori (S2). Jumlahnya = total struk."""
     created = _ensure_pending_account(uid, pend)
+    _learn_pending_name(uid, pend)
     ids = []
     for i, g in enumerate(pl["groups"]):
         first = i == 0
@@ -1307,6 +1323,7 @@ def split_text(uid: int, pend: dict, pl: dict) -> str:
 def commit_pending(uid: int, pend: dict) -> tuple[int, str]:
     """Simpan hasil baca foto (setelah dikonfirmasi). Return (id transaksi, teks tambahan)."""
     created = _ensure_pending_account(uid, pend)
+    _learn_pending_name(uid, pend)
     tx_id = db.add_tx(uid, pend["type"], pend["amount"], category_id=pend["category_id"],
                       account_id=pend["account_id"], date_=pend["date"], note=pend["note"],
                       merchant=pend["merchant"], source="ocr", receipt_path=pend["receipt_path"],

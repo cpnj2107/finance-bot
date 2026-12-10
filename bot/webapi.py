@@ -200,6 +200,9 @@ def update_tx(db: DB, uid: int, tx_id: int, data: dict) -> dict:
         if fields["category_id"] != t["category_id"]:
             learn_from(db, uid, fields.get("note", t["note"]), t["merchant"], fields["category_id"])
     db.update_tx(tx_id, **fields)
+    if "note" in fields and fields["note"] != t["note"]:
+        from . import merchants
+        merchants.learn_from_tx(db, uid, tx_id, fields["note"])
     return _after_write(db, uid, tx_id)
 
 
@@ -272,6 +275,8 @@ def scan(db: DB, uid: int, data: bytes, filename: str, mime: str) -> dict:
     except Exception as e:  # noqa: BLE001
         raise ApiError(f"Gagal membaca dokumen: {e}") from None
     r = parse_ocr(ocr)
+    from . import merchants
+    merchants.apply(db, uid, r, ocr.text)
     if not r.amount:
         raise ApiError("Nominal tidak ditemukan. Foto lebih dekat, terang, dan tidak miring, atau catat manual.")
 

@@ -45,6 +45,34 @@ KNOWN_MERCHANTS = [
     "Blibli", "Traveloka", "Tiket.com", "GoFood", "GrabFood", "ShopeeFood", "GoMart", "GrabMart", "GoSend",
     "GoRide", "GoCar", "GrabBike", "GrabCar", "Maxim", "inDrive", "Grab", "Gojek", "XXI", "CGV", "Cinepolis", "Mie Gacoan", "Bakmi GM",
     "Sate Khas Senayan", "Warunk Upnormal", "Es Teh Indonesia", "Haus!", "Tomoro Coffee",
+    # minimarket / supermarket / department store
+    "Alfa Express", "Indomaret Point", "AEON", "Lulu", "Foodhall", "Grand Lucky", "Diamond", "Tip Top",
+    "Hari Hari", "Total Buah", "Toserba", "Borma", "Toko Merah", "Sogo", "Metro", "Centro", "Transmart",
+    "Electronic City", "Erafone", "iBox", "Courts", "Hartono", "Sociolla", "Boots", "Apotek K24", "Viva Apotek",
+    "Apotek Roxy", "Executive", "Zara", "H&M", "Pull&Bear", "Bershka", "Cotton On", "Sport Station",
+    "Planet Sports", "Eiger", "The Body Shop", "Daiso", "Kawan Lama", "Ace", "Toys Kingdom", "Periplus",
+    # makanan & minuman
+    "Gong Cha", "Xing Fu Tang", "Excelso", "Kopi Soe", "Kopi Nako", "Sour Sally", "Tous Les Jours",
+    "Paris Baguette", "Yoshinoya", "Marugame", "Pepper Lunch", "Ichiban Sushi", "Sushi Tei", "Genki Sushi",
+    "Imperial Kitchen", "D'Cost", "Hanamasa", "Gokana", "Waroeng Steak", "Ayam Geprek Bensu", "Bebek Kaleyo",
+    "Shihlin", "Chatime", "Hop Hop", "Dum Dum", "Kopi Kulo", "Lawson", "Subway", "Carl's Jr", "Texas Chicken",
+    "Popeyes", "Yoshinoya", "Ramen Ya", "Raa Cha", "Sushi Hiro", "Steak 21", "Bakmi Naga", "Kenangan Signature",
+    "Jiwa Toast", "Roti Boy", "Auntie Anne's", "Chatterbox", "Baskin Robbins", "Haagen-Dazs", "Dunkin",
+    # SPBU / parkir / tol
+    "BP", "Secure Parking", "Centrepark", "Sky Parking", "Jasa Marga",
+]
+
+# Nama PT di bagian bawah struk -> nama toko yang dikenal orang
+CORP_MERCHANTS = [
+    (r"midi\s*utama", "Alfamidi"), (r"sumber\s*alfaria", "Alfamart"), (r"indomarco", "Indomaret"),
+    (r"lion\s*super\s*indo", "Superindo"), (r"matahari\s*putra\s*prima", "Hypermart"),
+    (r"matahari\s*department", "Matahari"), (r"fast\s*food\s*indonesia", "KFC"),
+    (r"rekso\s*nasional", "McDonald's"), (r"sari\s*coffee", "Starbucks"), (r"eka\s*bogainti", "HokBen"),
+    (r"aeon\s*indonesia", "AEON"), (r"trans\s*retail", "Transmart"), (r"hero\s*supermarket", "Hero"),
+    (r"sarimelati", "Pizza Hut"), (r"kopi\s*kenangan", "Kopi Kenangan"), (r"pertamina", "Pertamina"),
+    (r"shell\s*indonesia", "Shell"), (r"aneka\s*petroindo|bp\s*akr", "BP AKR"), (r"lotte\s*shopping", "Lotte Mart"),
+    (r"ace\s*hardware\s*indonesia", "Ace Hardware"), (r"home\s*center\s*indonesia", "Informa"),
+    (r"eksekutif\s*menswear", "Executive"), (r"mitra\s*adiperkasa", ""), (r"global\s*digital\s*niaga", "Blibli"),
 ]
 
 TOTAL_KEYS = [
@@ -393,20 +421,93 @@ def find_payment(lines: list[str]) -> tuple[str, str]:
     return "", ""
 
 
+def _letters(s: str) -> str:
+    return re.sub(r"[^a-z0-9&]+", " ", s.lower()).strip()
+
+
+def _fuzzy_known(line: str) -> str:
+    """Cocokkan nama toko terkenal walau OCR salah 1-2 huruf ("ALFANIDI" -> Alfamidi)."""
+    from difflib import SequenceMatcher
+
+    words = _letters(line).split()
+    best, best_r = "", 0.0
+    for name in KNOWN_MERCHANTS:
+        target = _letters(name)
+        if len(target.replace(" ", "")) < 5:
+            continue                      # nama pendek (KFC, BP, Hero) harus persis
+        n = len(target.split())
+        for i in range(0, max(1, len(words) - n + 1)):
+            chunk = " ".join(words[i:i + n])
+            if abs(len(chunk) - len(target)) > 2:
+                continue
+            r = SequenceMatcher(None, chunk, target).ratio()
+            # setiap kata juga harus mirip ("kopi pak" bukan "kopi nako")
+            if r < 0.84 or any(SequenceMatcher(None, a, b).ratio() < 0.75
+                               for a, b in zip(chunk.split(), target.split())):
+                continue
+            if r > best_r:
+                best, best_r = name, r
+    return best
+
+
+def _known_in(text_low: str) -> str:
+    for name in KNOWN_MERCHANTS:
+        if re.search(rf"(?<![a-z]){re.escape(name.lower())}(?![a-z])", text_low):
+            return name
+    return ""
+
+
+HEADER_JUNK = re.compile(
+    r"selamat|welcome|terima\s*kasih|thank|bill\b|order\b|meja|table|nota|bon\b|tax\s*invoice|pos\b|"
+    r"member|cabang|branch|outlet|store\s*\d|shift|no\.|^\s*\d|copy|reprint|duplicate|customer|pelanggan|"
+    r"dine\s*in|take\s*away|pesanan|antrian|queue|guest|tamu|pax\b|kode|code|struk|receipt", re.I)
+
+
 def find_merchant(lines: list[str], text: str) -> str:
     low = text.lower()
-    for name in KNOWN_MERCHANTS:
-        if re.search(rf"(?<![a-z]){re.escape(name.lower())}(?![a-z])", low):
+    head = lines[:8]
+    # 1. nama toko terkenal di bagian atas struk (persis, lalu toleran salah eja)
+    hit = _known_in("\n".join(head).lower())
+    if hit:
+        return hit
+    for ln in head:
+        hit = _fuzzy_known(ln)
+        if hit:
+            return hit
+    # 2. nama PT pemilik jaringan (biasanya di kaki struk)
+    for rx, name in CORP_MERCHANTS:
+        if name and re.search(rx, low):
             return name
-    for ln in lines[:6]:
+    # 3. nama terkenal di bagian mana pun
+    hit = _known_in(low)
+    if hit:
+        return hit
+    # 4. baris pertama yang tampak seperti nama (huruf dominan, pendek, bukan alamat/salam/nomor)
+    for ln in head:
         clean = re.sub(r"[^A-Za-z0-9&.'\- ]", " ", ln).strip()
         letters = sum(ch.isalpha() for ch in clean)
-        if letters < 3 or letters / max(1, len(clean)) < 0.5:
+        if letters < 3 or letters / max(1, len(clean)) < 0.6 or len(clean.split()) > 6:
             continue
-        if SKIP_MERCHANT_LINE.search(ln):
+        if SKIP_MERCHANT_LINE.search(ln) or HEADER_JUNK.search(ln):
             continue
+        if not re.search(r"[aeiouAEIOU]", clean) or max((len(w) for w in clean.split()), default=0) < 3:
+            continue                      # sampah OCR seperti "Ca Ga", "Pt Ty"
         return re.sub(r"\s+", " ", clean).title()[:40]
     return ""
+
+
+def header_signature(text: str) -> str:
+    """Sidik jari kepala struk (nama/alamat toko), untuk mengingat nama toko yang pernah dikoreksi pengguna."""
+    out = []
+    for ln in _clean_lines(text)[:10]:
+        if re.search(r"\d{2}[/:-]\d{2}|kasir|cashier|tanggal|date|jam|time|no\.|bon\b|struk|receipt", ln, re.I):
+            continue
+        t = re.sub(r"[^a-z]+", "", ln.lower())
+        if len(t) >= 4:
+            out.append(t)
+        if len(out) == 3:
+            break
+    return "|".join(out)[:120]
 
 
 def _value_after(label_rx: str, lines: list[str]) -> str:
