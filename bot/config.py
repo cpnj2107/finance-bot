@@ -44,10 +44,7 @@ DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "data" / "finance.db"))
 RECEIPT_DIR = Path(os.getenv("RECEIPT_DIR", BASE_DIR / "data" / "receipts"))
 TIMEZONE = os.getenv("TIMEZONE", "Asia/Jakarta")
 DAILY_REMINDER = os.getenv("DAILY_REMINDER", "21:00")
-OCR_LANG = os.getenv("OCR_LANG", "ind+eng")
-# Mesin OCR foto: tesseract (bawaan) | paddle (PP-OCRv6, perlu `sudo financebot ocr-paddle`) | gabungan
-# (PaddleOCR + Tesseract divoting). Bila layanan PaddleOCR mati, otomatis kembali ke Tesseract.
-OCR_ENGINE = (os.getenv("OCR_ENGINE", "tesseract").strip().lower() or "tesseract")
+# OCR foto & PDF scan: PaddleOCR PP-OCRv6 lewat layanan lokal financebot-ocr (OCR_PORT, OCR_PADDLE_MODEL)
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 RECEIPT_DIR.mkdir(parents=True, exist_ok=True)

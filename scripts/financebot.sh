@@ -291,23 +291,20 @@ EOF
     sub="${1#pindah-}"; shift
     bash "$APP_DIR/scripts/pindah.sh" "$sub" "$@"
     ;;
-  ocr-paddle)
+  ocr-paddle|ocr)
     need_root ocr-paddle
     main="$APP_DIR/.env"
     ocr_url="http://127.0.0.1:$(get_env "$main" OCR_PORT | grep . || echo 8097)"
-    case "${2:-on}" in
-      on|pasang|aktif)
-        [[ -f /etc/systemd/system/financebot-ocr.service && -f "$APP_DIR/requirements-ocr.txt" ]] \
-          || { echo "Versi aplikasi di VPS belum mendukung PaddleOCR. Jalankan dulu: sudo financebot cek-update (tunggu 2 menit)"; exit 1; }
-        echo "== Pasang OCR PaddleOCR (PP-OCRv6, gratis, berjalan di VPS ini) untuk semua bot =="
-        echo "1/3 Menyiapkan lingkungan Python terpisah + library (±550 MB, 2–4 menit)…"
-        # OpenCV yang dibawa PaddleOCR butuh libGL & glib (tidak ada di Ubuntu server minimal)
+    case "${2:-pasang}" in
+      on|pasang|aktif|ulang)
+        echo "== Pasang / perbaiki OCR PaddleOCR (PP-OCRv6) untuk semua bot =="
+        echo "1/3 Pustaka sistem + lingkungan Python terpisah (pertama kali ±550 MB, 5–10 menit)…"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 >/dev/null 2>&1 \
           || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 >/dev/null 2>&1; } \
-          || echo "    [!] libgl1/libglib2.0-0 gagal dipasang (apt). Lanjut, tapi impor OpenCV mungkin gagal."
+          || echo "    [!] libgl1/libglib2.0-0 gagal dipasang (apt)."
         [[ -x "$APP_DIR/.venv-ocr/bin/python" ]] || python3 -m venv "$APP_DIR/.venv-ocr" || { echo "[GAGAL] python3 -m venv"; exit 1; }
         "$APP_DIR/.venv-ocr/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
-        echo "    (daftar paket yang diunduh tampil di bawah; ini wajar dan bisa 5–10 menit)"
+        echo "    (daftar paket yang diunduh tampil di bawah; ini wajar)"
         "$APP_DIR/.venv-ocr/bin/pip" install --progress-bar off -r "$APP_DIR/requirements-ocr.txt" 2>&1 \
           | grep --line-buffered -E "^(Collecting|Downloading|Installing|Successfully|ERROR)" | sed -u 's/^/    /'
         [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
@@ -315,46 +312,20 @@ EOF
         if ! imp_err="$(cd "$APP_DIR" && PADDLE_PDX_EAGER_INIT=False HOME=/tmp "$APP_DIR/.venv-ocr/bin/python" -c "import cv2, onnxruntime, paddleocr" 2>&1)"; then
           echo "[GAGAL] Impor PaddleOCR gagal. Penyebab:"; echo "$imp_err" | tail -5; exit 1
         fi
-        set_env "$main" OCR_PADDLE 1
         grep -qE '^OCR_PADDLE_MODEL=' "$main" || set_env "$main" OCR_PADDLE_MODEL medium
         mkdir -p "$APP_DIR/data/paddleocr" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/paddleocr"
         rm -f "$APP_DIR/data/paddleocr/last_error.txt"
+        echo "2/3 Menyalakan layanan & memuat model PP-OCRv6 $(get_env "$main" OCR_PADDLE_MODEL) (unduh sekali saja)…"
         systemctl daemon-reload
         systemctl enable -q financebot-ocr && systemctl restart financebot-ocr
         for _ in $(seq 1 30); do curl -sf --max-time 2 "$ocr_url/healthz" >/dev/null && break; sleep 1; done
-        curl -sf --max-time 2 "$ocr_url/healthz" >/dev/null || { echo "[GAGAL] Layanan OCR tidak menyala:"; journalctl -u financebot-ocr -n 25 --no-pager; exit 1; }
-        echo "2/3 Mengunduh & memuat model PP-OCRv6 $(get_env "$main" OCR_PADDLE_MODEL) (sekali saja)…"
         out="$(curl -s --max-time 900 "$ocr_url/warmup")"
         echo "$out" | grep -q '"ok"' || { echo "[GAGAL] $out"; journalctl -u financebot-ocr -n 25 --no-pager; exit 1; }
-        echo "3/3 Mengaktifkan PaddleOCR untuk semua bot…"
-        for envf in "$main" "$INST_ROOT"/*/.env; do [[ -f "$envf" ]] && set_env "$envf" OCR_ENGINE paddle; done
-        systemctl restart "$SVC"; for n in $(instances); do systemctl restart "financebot@$n"; done
-        sleep 3
-        probe="$(cd "$APP_DIR" && "$APP_DIR/.venv/bin/python" - <<'PYEOF' 2>&1
-import io, time
-from PIL import Image, ImageDraw
-from bot import ocrsvc
-im = Image.new("RGB", (900, 300), "white"); d = ImageDraw.Draw(im)
-d.text((40, 60), "TOTAL BELANJA        27,000", fill="black"); d.text((40, 140), "TUNAI 100,000", fill="black")
-b = io.BytesIO(); im.save(b, "PNG"); t = time.time()
-r = ocrsvc.recognize(b.getvalue())
-print(f"{len(r['items'])} potongan teks dalam {time.time() - t:.1f} dtk ({r['model']})")
-PYEOF
-)"
-        echo "    Uji baca: $probe"
-        echo "    RAM terpakai VPS: $(free -m | awk '/^Mem/{print $3" / "$2" MB"}')"
+        echo "3/3 Siap. RAM terpakai VPS: $(free -m | awk '/^Mem/{print $3" / "$2" MB"}')"
         echo
-        echo "[OK] Semua bot sekarang membaca foto dengan PaddleOCR (Tesseract hanya membantu bila PaddleOCR ragu)."
-        echo "     Cek akurasi pada struk tersimpan : sudo financebot ocr-banding"
+        echo "[OK] Semua bot membaca foto & PDF scan dengan PaddleOCR."
+        echo "     Cek akurasi pada struk tersimpan  : sudo financebot ocr-banding"
         echo "     Lebih cepat (sedikit kurang akurat): sudo financebot ocr-paddle model small"
-        echo "     Kembali ke Tesseract             : sudo financebot ocr-mesin tesseract"
-        ;;
-      off|mati)
-        systemctl disable --now -q financebot-ocr 2>/dev/null || true
-        set_env "$main" OCR_PADDLE 0
-        for envf in "$main" "$INST_ROOT"/*/.env; do [[ -f "$envf" ]] && set_env "$envf" OCR_ENGINE tesseract; done
-        systemctl restart "$SVC"; for n in $(instances); do systemctl restart "financebot@$n"; done
-        echo "PaddleOCR dimatikan; semua bot kembali memakai Tesseract."
         ;;
       model)
         m="${3:-}"
@@ -366,23 +337,11 @@ PYEOF
       status)
         systemctl --no-pager status financebot-ocr | head -n 5
         curl -s --max-time 3 "$ocr_url/healthz" || echo "(layanan tidak menjawab)"; echo
-        echo "Mesin OCR bot: $(get_env "$main" OCR_ENGINE | grep . || echo tesseract)"
         [[ -f "$APP_DIR/data/paddleocr/last_error.txt" ]] && echo "Error terakhir: $(cat "$APP_DIR/data/paddleocr/last_error.txt")"
         journalctl -u financebot-ocr -n 15 --no-pager
         ;;
-      *) echo "Pakai: sudo financebot ocr-paddle [on|off|status|model tiny|small|medium]"; exit 1 ;;
+      *) echo "Pakai: sudo financebot ocr-paddle [pasang|status|model tiny|small|medium]"; exit 1 ;;
     esac
-    ;;
-  ocr-mesin)
-    need_root ocr-mesin
-    m="${2:-}"
-    [[ "$m" =~ ^(tesseract|paddle|gabungan)$ ]] || { echo "Pakai: sudo financebot ocr-mesin tesseract|paddle|gabungan   (sekarang: $(get_env "$APP_DIR/.env" OCR_ENGINE | grep . || echo tesseract))"; exit 1; }
-    if [[ "$m" != tesseract ]] && ! systemctl is-active -q financebot-ocr; then
-      echo "Layanan PaddleOCR belum aktif. Jalankan dulu: sudo financebot ocr-paddle"; exit 1
-    fi
-    for envf in "$APP_DIR/.env" "$INST_ROOT"/*/.env; do [[ -f "$envf" ]] && set_env "$envf" OCR_ENGINE "$m"; done
-    systemctl restart "$SVC"; for n in $(instances); do systemctl restart "financebot@$n"; done
-    echo "Mesin OCR semua bot: $m (bila layanan PaddleOCR mati, otomatis kembali ke Tesseract)."
     ;;
   ocr-banding)
     need_root ocr-banding
@@ -476,9 +435,8 @@ Finance Bot — perintah   ([NAMA] = bot tambahan; tanpa NAMA = bot utama)
   sudo financebot passcode [NAMA]   atur/ganti passcode login aplikasi web
   sudo financebot pemilik           nama & nomor e-wallet sendiri (transfer ke sini = pindah dana)
   sudo financebot suara [off|status] aktifkan pesan suara (Whisper lokal) untuk semua bot
-  sudo financebot ocr-paddle [off|status|model X]  pasang & aktifkan OCR PaddleOCR PP-OCRv6 untuk semua bot
-  sudo financebot ocr-banding [NAMA|FOLDER] [N]   bandingkan Tesseract vs PaddleOCR pada struk tersimpan
-  sudo financebot ocr-mesin tesseract|paddle|gabungan  pilih mesin OCR semua bot
+  sudo financebot ocr-paddle [status|model X]     pasang/perbaiki OCR PaddleOCR PP-OCRv6 (semua bot)
+  sudo financebot ocr-banding [NAMA|FOLDER] [N]   cek akurasi OCR pada struk tersimpan
   financebot app [NAMA]             alamat aplikasi web
   sudo financebot cek-update        cek pembaruan sekarang (semua bot ikut terupdate)
   sudo financebot rollback          kembali ke versi sebelum update terakhir

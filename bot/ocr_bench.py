@@ -1,4 +1,4 @@
-"""Uji banding mesin OCR pada foto struk yang SUDAH tersimpan di bot.
+"""Cek akurasi OCR (PaddleOCR) pada foto struk yang SUDAH tersimpan di bot.
 
 Kunci jawabannya adalah nominal & tanggal transaksi yang sudah dikonfirmasi pengguna (setelah dikoreksi bila
 perlu), jadi tidak perlu melabeli foto sendiri. Struk yang dipecah per kategori dijumlahkan kembali.
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-ENGINES = ("tesseract", "paddle")
+ENGINES = ("paddle",)
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
@@ -75,13 +75,12 @@ def cases_from_folder(folder: Path, limit: int) -> list[Case]:
     return out[:limit]
 
 
-def run_engine(data: bytes, name: str, engine: str):
-    """Jalankan satu mesin TANPA cadangan otomatis (PaddleOCR gagal = gagal, bukan diam-diam Tesseract)."""
-    from .ocr import ocr_image, ocr_paddle
+def run_engine(data: bytes, name: str, engine: str = "paddle"):
+    from .ocr import extract_text
     from .receipt_parser import parse_ocr
 
     t0 = time.time()
-    res = ocr_paddle(data) if engine == "paddle" else ocr_image(data)
+    res = extract_text(data, name)
     return parse_ocr(res), time.time() - t0, engine
 
 
@@ -90,7 +89,7 @@ def _fmt_amt(v):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Uji banding OCR Tesseract vs PaddleOCR (PP-OCRv6)")
+    ap = argparse.ArgumentParser(description="Cek akurasi OCR PaddleOCR (PP-OCRv6) pada struk tersimpan")
     ap.add_argument("sumber", nargs="?", default="", help="folder foto (bawaan: struk tersimpan di bot)")
     ap.add_argument("--maks", type=int, default=30)
     a = ap.parse_args(argv)
@@ -104,15 +103,13 @@ def main(argv=None) -> int:
         return 1
     engines = list(ENGINES)
     if not ocrsvc.available():
-        print("⚠️  Layanan PaddleOCR belum aktif — hanya Tesseract yang diuji. Aktifkan: sudo financebot ocr-paddle\n")
-        engines = ["tesseract"]
-    else:
-        try:   # pastikan model benar-benar bisa dimuat sebelum menguji
-            ocrsvc.recognize(cases[0].path.read_bytes(), timeout=900)
-        except (ocrsvc.OcrUnavailable, ocrsvc.OcrError) as e:
-            print(f"⚠️  PaddleOCR GAGAL memuat model: {e}\n    Hanya Tesseract yang diuji. Lihat penyebabnya: "
-                  "journalctl -u financebot-ocr -n 80 --no-pager\n")
-            engines = ["tesseract"]
+        print("⚠️  Layanan PaddleOCR tidak aktif. Perbaiki dulu: sudo financebot ocr-paddle")
+        return 1
+    try:   # pastikan model benar-benar bisa dimuat sebelum menguji
+        ocrsvc.recognize(cases[0].path.read_bytes(), timeout=900)
+    except (ocrsvc.OcrUnavailable, ocrsvc.OcrError) as e:
+        print(f"⚠️  PaddleOCR GAGAL memuat model: {e}\n    Lihat: sudo financebot ocr-paddle status")
+        return 1
     scores = {e: Score() for e in engines}
     head = f"{'Struk':24s} {'Kunci':>12s} {'':10s}" + "".join(f" | {e:^30s}" for e in engines)
     print(head)
@@ -151,16 +148,9 @@ def main(argv=None) -> int:
         pd = f"{sc.date_ok}/{sc.date_n} ({sc.date_ok / sc.date_n * 100:.0f}%)" if sc.date_n else "-"
         err = f" · gagal/beralih {sc.errors}" if sc.errors else ""
         print(f"  {e:10s} nominal benar {pa:14s} tanggal benar {pd:14s} rata-rata {avg:4.1f} dtk/foto{err}")
-    if len(engines) == 2 and scores["paddle"].errors >= max(1, len(cases) // 2):
-        print("\n→ PaddleOCR sering gagal; perbandingan belum sah. Periksa: journalctl -u financebot-ocr -n 80 --no-pager")
-    elif len(engines) == 2 and scores["tesseract"].amount_n:
-        t, p = scores["tesseract"], scores["paddle"]
-        if p.amount_ok > t.amount_ok:
-            print("\n→ PaddleOCR lebih akurat untuk nominal. Jadikan bawaan: sudo financebot ocr-mesin gabungan")
-        elif p.amount_ok == t.amount_ok:
-            print("\n→ Akurasi nominal sama. Pilih yang lebih cepat, atau 'gabungan' untuk voting keduanya.")
-        else:
-            print("\n→ Tesseract (dengan voting) masih lebih akurat pada struk Anda. Biarkan bawaan.")
+    p = scores["paddle"]
+    if p.amount_n and p.amount_ok < p.amount_n:
+        print("\n→ Struk yang ❌: kirim fotonya ke Claude untuk dianalisis, atau koreksi namanya/nominalnya di bot.")
     return 0
 
 

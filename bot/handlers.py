@@ -1183,8 +1183,12 @@ def inbox_card(item) -> tuple[str, K]:
 async def read_document(ctx, uid: int, actor: int, data: bytes, fname: str, mime: str, caption: str = "") -> dict:
     """Baca satu foto/PDF bukti. Return {"kind": "pending", "key"} | {"kind": "transfer", "item"} |
     {"kind": "error", "msg"}. Tidak ada yang disimpan sebagai transaksi sebelum dikonfirmasi."""
+    from .ocr import UNAVAILABLE_MSG, OcrUnavailable
     try:
         ocr = await asyncio.to_thread(extract_text, data, fname, mime)
+    except OcrUnavailable as e:
+        log.warning("PaddleOCR tidak tersedia: %s", e)
+        return {"kind": "error", "msg": "⏳ " + UNAVAILABLE_MSG}
     except Exception as e:  # noqa: BLE001
         log.exception("OCR gagal")
         return {"kind": "error", "msg": f"❌ Gagal membaca dokumen: {esc(str(e))[:200]}"}

@@ -270,8 +270,12 @@ def scan(db: DB, uid: int, data: bytes, filename: str, mime: str) -> dict:
     is_img = data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:4] == b"RIFF"
     if not (is_pdf or is_img):
         raise ApiError("Format belum didukung. Kirim foto JPG/PNG/WebP atau PDF.")
+    from .ocr import OcrUnavailable
     try:
         ocr = extract_text(data, filename, mime)
+    except OcrUnavailable:
+        raise ApiError("Pembaca struk (PaddleOCR) sedang tidak aktif atau baru dimulai ulang. Coba lagi sebentar, "
+                       "atau catat manual.") from None
     except Exception as e:  # noqa: BLE001
         raise ApiError(f"Gagal membaca dokumen: {e}") from None
     r = parse_ocr(ocr)

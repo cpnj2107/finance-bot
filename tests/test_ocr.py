@@ -1,6 +1,5 @@
-"""Test OCR end-to-end memakai contoh dokumen di tests/samples (butuh Tesseract terpasang)."""
+"""Test OCR end-to-end memakai contoh dokumen di tests/samples (PaddleOCR tiruan dari conftest)."""
 import os
-import shutil
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -14,8 +13,7 @@ from bot.ocr import extract_text  # noqa: E402
 from bot.receipt_parser import parse_receipt  # noqa: E402
 
 S = Path(__file__).parent / "samples"
-pytestmark = pytest.mark.skipif(shutil.which("tesseract") is None or not (S / "struk_indomaret.jpg").exists(),
-                                reason="Tesseract belum terpasang / gambar contoh tidak ada")
+pytestmark = pytest.mark.skipif(not (S / "struk_indomaret.jpg").exists(), reason="gambar contoh tidak ada")
 
 
 def run(name):

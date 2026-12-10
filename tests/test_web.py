@@ -180,12 +180,11 @@ def test_scan_rejects_junk(server, sess):
 
 def test_scan_flow(server, sess):
     """Scan bukti transfer contoh -> draft -> simpan dengan scan_id."""
-    import shutil
     from pathlib import Path
 
     sample = Path(__file__).parent / "samples" / "transfer_bca.png"
-    if shutil.which("tesseract") is None or not sample.exists():
-        pytest.skip("Tesseract / sampel tidak tersedia")
+    if not sample.exists():
+        pytest.skip("sampel tidak tersedia")
     base, db = server
     r = j(call(base, "/api/scan?name=transfer.png", "POST", raw=sample.read_bytes(), cookie=sess,
                headers={"Content-Type": "image/png"}))

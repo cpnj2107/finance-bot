@@ -6,16 +6,11 @@ if not exist .env (
   echo Isi TELEGRAM_BOT_TOKEN di file .env lalu jalankan lagi.
   pause & exit /b 1
 )
-where tesseract >nul 2>nul
-if errorlevel 1 (
-  if exist "C:\Program Files\Tesseract-OCR\tesseract.exe" (
-    set "PATH=%PATH%;C:\Program Files\Tesseract-OCR"
-  ) else (
-    echo Tesseract belum terpasang. Unduh dari https://github.com/UB-Mannheim/tesseract/wiki
-    echo Saat instalasi centang bahasa "Indonesian".
-    pause & exit /b 1
-  )
-)
+REM OCR: layanan PaddleOCR di lingkungan Python terpisah, berjalan di jendela latar belakang
+if not exist .venv-ocr python -m venv .venv-ocr
+.venv-ocr\Scripts\pip install -q -r requirements-ocr.txt
+set PADDLE_PDX_EAGER_INIT=False
+start "PaddleOCR" /min .venv-ocr\Scripts\python -m bot.ocrsvc
 if not exist .venv python -m venv .venv
 call .venv\Scripts\activate
 pip install -q -r requirements.txt

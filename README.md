@@ -1,7 +1,7 @@
 # 💰 Asisten Keuangan Pribadi — Bot Telegram
 
 Bot pencatat dan analis keuangan yang **100% gratis, offline, dan tanpa LLM/AI berbayar**.
-Pembacaan dokumen memakai **Tesseract OCR** + **OpenCV**, sedangkan kategorisasi dan analisis
+Pembacaan dokumen memakai **PaddleOCR PP-OCRv6** (berjalan lokal di server, gratis), sedangkan kategorisasi dan analisis
 memakai aturan, kamus kata kunci, statistik, serta *pembelajaran dari koreksi Anda*.
 
 ---
@@ -50,14 +50,12 @@ docker compose logs -f        # lihat log
 
 ### 2b. Windows (tanpa Docker)
 1. Pasang **Python 3.10+** dari python.org dan centang *Add to PATH*.
-2. Pasang **Tesseract**: https://github.com/UB-Mannheim/tesseract/wiki. Saat instalasi, centang bahasa **Indonesian**.
-3. Klik dua kali `run.bat`.
+2. Klik dua kali `run.bat` (pertama kali memasang PaddleOCR ±550 MB; layanan OCR berjalan di jendela terpisah).
 
 ### 2c. Linux / macOS / VPS
 ```bash
-sudo apt install tesseract-ocr tesseract-ocr-ind   # Ubuntu/Debian
-# macOS: brew install tesseract tesseract-lang
-chmod +x run.sh && ./run.sh
+sudo apt install libgl1 libglib2.0-0   # Ubuntu/Debian (dibutuhkan OpenCV milik PaddleOCR)
+chmod +x run.sh && ./run.sh            # memasang & menjalankan layanan PaddleOCR + bot
 ```
 
 ### 2c-VPS. VPS (Ubuntu/Debian) — satu perintah, lengkap dengan auto-update
@@ -65,7 +63,7 @@ Lihat **[PANDUAN_VPS.md](PANDUAN_VPS.md)**. Ringkasnya, di dalam folder aplikasi
 ```bash
 sudo bash setup_vps.sh
 ```
-Skrip memasang semuanya (swap, Tesseract, Python, layanan systemd, backup harian 02:30) dan
+Skrip memasang semuanya (swap, PaddleOCR, Python, layanan systemd, backup harian 02:30) dan
 **auto-update** tiap 15 menit / perintah `/update` — dari zip yang diunggah ke `/opt/finance-bot-updates/`
 atau dari repository GitHub — dengan backup dan **rollback otomatis** bila versi baru gagal.
 Kelola dengan perintah `financebot` (`status`, `log`, `restart`, `backup`, `cek-update`, `rollback`, `repo`).
@@ -209,7 +207,8 @@ Ingin mencoba dengan data contoh? Jalankan `python -m tests.demo_data data/demo.
 bot/
   main.py            titik masuk, registrasi handler & jadwal
   handlers.py        semua interaksi Telegram (perintah, tombol, OCR flow, import)
-  ocr.py             preprocessing gambar (deskew, denoise, dark-mode) + Tesseract + PDF
+  ocr.py             OCR foto/PDF lewat layanan PaddleOCR + susun baris dari kotak berkoordinat
+  ocrsvc.py          layanan PaddleOCR PP-OCRv6 bersama (venv terpisah, onnxruntime)
   receipt_parser.py  ekstraksi total/tanggal/merchant/bank/ref + validasi silang
   text_parser.py     parser input bahasa sehari-hari
   categorizer.py     kategori berbasis kata kunci + pola hasil belajar
@@ -310,21 +309,18 @@ Lihat contoh lain dengan /tanya.
 
 ## OCR PaddleOCR (PP-OCRv6)
 
-`sudo financebot ocr-paddle` memasang dan langsung mengaktifkan PaddleOCR (model medium, selalu siaga di memori)
-untuk semua bot; Tesseract hanya ikut membaca bila PaddleOCR ragu (total tidak ketemu / keyakinan rendah). PaddleOCR berjalan sebagai satu layanan bersama
+Satu-satunya mesin OCR bot (tanpa mesin cadangan). PaddleOCR berjalan sebagai satu layanan bersama
 (`financebot-ocr`) di lingkungan Python terpisah (`.venv-ocr`) dengan onnxruntime: tanpa framework PaddlePaddle,
-tanpa GPU, gratis, dan foto tidak keluar dari VPS. Hasil PaddleOCR berupa kotak teks berkoordinat, lalu disusun
-ulang menjadi baris yang toleran terhadap foto miring sebelum masuk parser yang sama.
+tanpa GPU, gratis, dan foto tidak keluar dari VPS. Model **medium** selalu siaga di memori. Hasilnya berupa kotak
+teks berkoordinat yang disusun ulang menjadi baris (toleran foto miring) sebelum masuk parser.
+Dipasang otomatis oleh `setup_vps.sh`; bila layanan sedang mati, bot memberi tahu dan foto bisa dikirim ulang.
 
 ```
-sudo financebot ocr-paddle             # pasang + unduh model PP-OCRv6 small (sekali)
-sudo financebot ocr-banding            # bandingkan pada 30 struk tersimpan (kunci = nominal/tanggal yang Anda simpan)
+sudo financebot ocr-paddle             # pasang / perbaiki (pustaka sistem, venv, model, uji impor)
+sudo financebot ocr-paddle status      # status layanan & error terakhir
+sudo financebot ocr-paddle model small # lebih cepat (tiny|small|medium)
+sudo financebot ocr-banding            # cek akurasi pada 30 struk tersimpan (kunci = nominal/tanggal yang disimpan)
 sudo financebot ocr-banding crabby 50  # bot tambahan, 50 struk
 sudo financebot ocr-banding /folder    # folder bebas; kunci opsional dari nama file: toko_27000_2026-12-10.jpg
-sudo financebot ocr-mesin gabungan     # pakai PaddleOCR + Tesseract (voting) untuk semua bot
-sudo financebot ocr-mesin tesseract    # kembali ke bawaan
-sudo financebot ocr-paddle model medium|small|tiny   # ganti ukuran model
-sudo financebot ocr-paddle off         # matikan & kembali ke Tesseract
 ```
-Bila layanan PaddleOCR mati atau model belum siap, bot otomatis memakai Tesseract.
 

@@ -4,5 +4,20 @@ services:
     container_name: financebot
     restart: unless-stopped
     env_file: .env
+    environment:
+      OCR_URL: http://financebot-ocr:8097   # OCR foto memakai layanan PaddleOCR di bawah
+    depends_on:
+      - financebot-ocr
     volumes:
       - ./data:/app/data      # database, bukti struk, dan state bot tersimpan di sini
+
+  financebot-ocr:            # PaddleOCR PP-OCRv6 (model diunduh sekali ke ./data/paddleocr)
+    build: .
+    container_name: financebot-ocr
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      OCR_BIND: 0.0.0.0
+    command: ["python", "-m", "bot.ocrsvc"]
+    volumes:
+      - ./data:/app/data

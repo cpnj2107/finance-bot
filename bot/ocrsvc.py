@@ -254,8 +254,9 @@ def serve():
                     _fatal(f"{type(e).__name__}: {e}")
         threading.Thread(target=_preload, daemon=True).start()
     port = int(OCR_URL.rsplit(":", 1)[-1].split("/")[0])
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    log.info("Layanan OCR siap di 127.0.0.1:%d (%s)", port, ENGINE.name)
+    host = os.getenv("OCR_BIND", "127.0.0.1")      # Docker: 0.0.0.0 (hanya di jaringan internal compose)
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    log.info("Layanan OCR siap di %s:%d (%s)", host, port, ENGINE.name)
     httpd.serve_forever()
 
 

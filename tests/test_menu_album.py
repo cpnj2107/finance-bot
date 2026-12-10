@@ -82,9 +82,6 @@ def test_announce_menu_once(app_env, monkeypatch):
 
 @pytest.mark.skipif(not (SAMPLES / "struk_indomaret.jpg").exists(), reason="sampel tidak ada")
 def test_album_two_photos(app_env):
-    import shutil
-    if not shutil.which("tesseract"):
-        pytest.skip("tesseract tidak ada")
     from telegram import Update
 
     from bot.main import build_app

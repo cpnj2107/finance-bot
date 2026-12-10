@@ -1,4 +1,4 @@
-"""Uji coba PaddleOCR: susun baris dari kotak, layanan (model palsu), cadangan Tesseract, mode gabungan, uji banding."""
+"""PaddleOCR: susun baris dari kotak, layanan (model palsu), tanpa mesin cadangan, cek akurasi."""
 import io
 import math
 import threading
@@ -86,7 +86,7 @@ def _png_bytes():
 
 def test_paddle_engine_end_to_end(paddle_server):
     assert ocrsvc.available()
-    res = ocr.extract_text(_png_bytes(), "s.png", engine="paddle")
+    res = ocr.extract_text(_png_bytes(), "s.png")
     assert res.method.startswith("paddle:")
     assert "Total Belanja 27,000" in res.text and res.confidence > 90
     r = parse_ocr(res)
@@ -94,28 +94,16 @@ def test_paddle_engine_end_to_end(paddle_server):
     assert str(r.date) == "2026-12-10"
 
 
-def test_paddle_down_falls_back_to_tesseract(monkeypatch):
+def test_paddle_down_raises_clear_error(monkeypatch):
+    """Tanpa mesin cadangan: layanan mati -> OcrUnavailable (pemanggil menampilkan pesan yang jelas)."""
     monkeypatch.setattr(ocrsvc, "OCR_URL", "http://127.0.0.1:9")
-    data = (SAMPLES / "struk_indomaret.jpg").read_bytes()
-    res = ocr.extract_text(data, "s.jpg", engine="paddle")
-    assert not res.method.startswith("paddle") and res.text.strip()
-
-
-def test_gabungan_votes_both(paddle_server):
-    data = (SAMPLES / "struk_indomaret.jpg").read_bytes()
-    res = ocr.extract_text(data, "s.jpg", engine="gabungan")
-    methods = [m for _t, _c, m in res.variants]
-    assert methods[:2] == ["paddle", "paddle#2"] and len(methods) >= 3
-    assert res.method.startswith("paddle:")
+    with pytest.raises(ocrsvc.OcrUnavailable):
+        ocr.extract_text((SAMPLES / "struk_indomaret.jpg").read_bytes(), "s.jpg")
 
 
 def test_service_rejects_bad_image(paddle_server):
     with pytest.raises(ocrsvc.OcrError):
         ocrsvc.recognize(b"bukan gambar")
-
-
-def test_config_default_is_tesseract():
-    assert config.OCR_ENGINE in ("tesseract", "paddle", "gabungan")
 
 
 # ------------------------------------------------------------------ uji banding
@@ -139,30 +127,20 @@ def test_bench_from_db(tmp_path, monkeypatch, paddle_server, capsys):
     assert len(cases) == 1 and cases[0].amount == 27000
     assert ocr_bench.main(["--maks", "5"]) == 0
     out = capsys.readouterr().out
-    assert "RINGKASAN" in out and "paddle" in out and "tesseract" in out
-    assert "nominal benar 1/1" in out.split("paddle", 1)[1]      # PaddleOCR (palsu) benar
+    assert "RINGKASAN" in out and "paddle" in out and "tesseract" not in out
+    assert "nominal benar 1/1" in out
 
 
 def test_bench_folder_keys_from_filename(tmp_path, monkeypatch, capsys):
     from bot import ocr_bench
-    monkeypatch.setattr(ocrsvc, "OCR_URL", "http://127.0.0.1:9")
-    (tmp_path / "toko_151190_2026-12-09.jpg").write_bytes((SAMPLES / "struk_indomaret.jpg").read_bytes())
+    (tmp_path / "indomaret_90900_2026-12-08.jpg").write_bytes((SAMPLES / "struk_indomaret.jpg").read_bytes())
     cases = ocr_bench.cases_from_folder(tmp_path, 10)
-    assert cases[0].amount == 151190 and str(cases[0].date) == "2026-12-09"
+    assert cases[0].amount == 90900 and str(cases[0].date) == "2026-12-08"
     assert ocr_bench.main([str(tmp_path)]) == 0
-    out = capsys.readouterr().out
-    assert "hanya Tesseract" in out and "RINGKASAN" in out
-
-
-def test_paddle_unsure_gets_tesseract_help(paddle_server):
-    """PaddleOCR tidak menemukan total -> Tesseract ikut membaca (voting); bila yakin -> PaddleOCR saja."""
-    paddle_server.model = FakePaddle([_box("TOKO CONTOH", 50, 100, 200, deg=0), _box("terima kasih", 50, 160, 200, deg=0)])
-    data = (SAMPLES / "struk_indomaret.jpg").read_bytes()
-    res = ocr.extract_text(data, "s.jpg", engine="paddle")
-    assert "+tesseract" in res.method and len(res.variants) >= 3
-    paddle_server.model = FakePaddle(_receipt_boxes(-5.0))
-    res = ocr.extract_text(_png_bytes(), "s.png", engine="paddle")
-    assert res.method.startswith("paddle:") and "+tesseract" not in res.method and len(res.variants) == 1
+    assert "nominal benar 1/1" in capsys.readouterr().out
+    monkeypatch.setattr(ocrsvc, "OCR_URL", "http://127.0.0.1:9")       # layanan mati -> pesan jelas
+    assert ocr_bench.main([str(tmp_path)]) == 1
+    assert "tidak aktif" in capsys.readouterr().out
 
 
 def test_engine_default_tier_medium(monkeypatch):

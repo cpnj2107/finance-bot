@@ -7,7 +7,7 @@
 #
 #  Yang dilakukan skrip ini:
 #   1. Membuat swap 1 GB bila RAM < 2 GB
-#   2. Memasang Python, Tesseract OCR (Indonesia + Inggris), SQLite
+#   2. Memasang Python, SQLite, PaddleOCR PP-OCRv6 (OCR foto, lingkungan Python terpisah)
 #   3. Mengatur zona waktu ke Asia/Jakarta
 #   4. Menyalin aplikasi ke /opt/finance-bot (data lama dari Windows ikut dipindah)
 #   5. Menanyakan token bot & ID Telegram bila .env belum ada, lalu mengujinya
@@ -82,16 +82,15 @@ else
 fi
 
 # ----------------------------------------------------------------------------- 2. paket
-info "Memasang paket sistem (Python, Tesseract OCR, SQLite)… ini bisa 1–3 menit"
+info "Memasang paket sistem (Python, SQLite, pustaka OCR)… ini bisa 1–3 menit"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  python3 python3-venv python3-pip tesseract-ocr tesseract-ocr-ind tesseract-ocr-eng \
+  python3 python3-venv python3-pip libgl1 \
   libglib2.0-0 tzdata sqlite3 rsync ca-certificates curl git unzip openssh-client >/dev/null
 py_ok=$(python3 -c 'import sys; print(int(sys.version_info >= (3, 10)))')
 [[ "$py_ok" == "1" ]] || die "Butuh Python 3.10 atau lebih baru (terpasang: $(python3 -V))."
-tesseract --list-langs 2>/dev/null | grep -qx ind || die "Bahasa Indonesia untuk Tesseract gagal terpasang."
-ok "$(python3 -V), Tesseract $(tesseract --version 2>&1 | head -1 | awk '{print $2}') (ind+eng)"
+ok "$(python3 -V)"
 
 # ----------------------------------------------------------------------------- 3. zona waktu
 if command -v timedatectl >/dev/null; then
@@ -230,9 +229,16 @@ info "Memasang library Python (pertama kali bisa 2–5 menit)…"
 [[ -x "$APP_DIR/.venv/bin/python" ]] || python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install -q --upgrade pip >/dev/null
 "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements.txt" || die "Gagal memasang library Python"
-if [[ "$(get_env OCR_PADDLE)" == "1" && -x "$APP_DIR/.venv-ocr/bin/pip" && -f "$APP_DIR/requirements-ocr.txt" ]]; then
+# OCR (PaddleOCR PP-OCRv6) di lingkungan Python TERPISAH — satu-satunya mesin OCR bot
+OCR_STAMP="$APP_DIR/data/paddleocr/.terpasang"
+ocr_sum="$(cat "$APP_DIR/requirements-ocr.txt" "$APP_DIR/bot/ocrsvc.py" 2>/dev/null | sha1sum | cut -c1-12)"
+if [[ ! -x "$APP_DIR/.venv-ocr/bin/python" ]]; then
+  info "Memasang PaddleOCR (sekali saja, ±550 MB, 3–6 menit)…"
+  python3 -m venv "$APP_DIR/.venv-ocr" && "$APP_DIR/.venv-ocr/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
+fi
+if [[ "$(cat "$OCR_STAMP" 2>/dev/null)" != "$ocr_sum" ]]; then
   "$APP_DIR/.venv-ocr/bin/pip" install -q -r "$APP_DIR/requirements-ocr.txt" \
-    || warn "Library PaddleOCR gagal diperbarui; bot tetap memakai Tesseract (coba: sudo financebot ocr-paddle)"
+    || warn "Library PaddleOCR gagal dipasang/diperbarui (ulangi: sudo financebot ocr-paddle)"
 fi
 if [[ "$(get_env VOICE_ENABLED)" == "1" && -f "$APP_DIR/requirements-voice.txt" ]]; then
   "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements-voice.txt" \
@@ -426,7 +432,7 @@ ReadWritePaths=$APP_DIR/data
 WantedBy=multi-user.target
 UNIT
 
-# OCR PaddleOCR bersama (lingkungan Python terpisah) — aktif bila OCR_PADDLE=1 (sudo financebot ocr-paddle)
+# OCR PaddleOCR bersama untuk semua bot (lingkungan Python terpisah) — satu-satunya mesin OCR
 cat > /etc/systemd/system/financebot-ocr.service <<UNIT
 [Unit]
 Description=Finance Bot: OCR PaddleOCR PP-OCRv6 (uji coba, dipakai semua bot)
@@ -470,8 +476,13 @@ systemctl start financebot-backup.timer financebot-update.timer financebot-updat
 if [[ "$(get_env VOICE_ENABLED)" == "1" ]]; then
   systemctl enable -q financebot-stt.service && systemctl restart financebot-stt.service || true
 fi
-if [[ "$(get_env OCR_PADDLE)" == "1" && -x "$APP_DIR/.venv-ocr/bin/python" ]]; then
-  systemctl enable -q financebot-ocr.service && systemctl restart financebot-ocr.service || true
+if [[ -x "$APP_DIR/.venv-ocr/bin/python" ]]; then
+  mkdir -p "$APP_DIR/data/paddleocr" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/paddleocr"
+  systemctl enable -q financebot-ocr.service || true
+  # restart hanya bila kode/pustaka OCR berubah (memuat model butuh waktu & tidak ada mesin cadangan)
+  if [[ "$(cat "$OCR_STAMP" 2>/dev/null)" != "$ocr_sum" ]] || ! systemctl is-active -q financebot-ocr.service; then
+    systemctl restart financebot-ocr.service && echo "$ocr_sum" > "$OCR_STAMP" || true
+  fi
 fi
 # bot tambahan ikut dijalankan ulang dengan kode baru
 for inst in "$INST_ROOT"/*/; do
