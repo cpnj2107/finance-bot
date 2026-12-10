@@ -85,9 +85,10 @@ def available(timeout: float = 1.5) -> bool:
 # ============================================================================ server
 class Engine:
     def __init__(self):
-        tier = (os.getenv("OCR_PADDLE_MODEL", "small").strip() or "small").lower()
-        self.tier = tier if tier in TIERS else "small"
-        self.idle_sec = int(float(os.getenv("OCR_IDLE_MIN", "20") or 20) * 60)
+        tier = (os.getenv("OCR_PADDLE_MODEL", "medium").strip() or "medium").lower()
+        self.tier = tier if tier in TIERS else "medium"
+        # 0 = model selalu siaga di memori (bawaan: foto langsung dibaca tanpa jeda memuat model)
+        self.idle_sec = int(float(os.getenv("OCR_IDLE_MIN", "0") or 0) * 60)
         self.model = None
         self.lock = threading.Lock()
         self.last_used = 0.0
@@ -144,7 +145,7 @@ class Engine:
         # systemd menyalakannya lagi (tanpa model, hemat RAM) dan model dimuat saat ada foto berikutnya.
         while True:
             time.sleep(60)
-            if self.model is not None and time.time() - self.last_used > self.idle_sec:
+            if self.idle_sec > 0 and self.model is not None and time.time() - self.last_used > self.idle_sec:
                 with self.lock:
                     if time.time() - self.last_used > self.idle_sec:
                         log.info("Tidak dipakai %d menit: proses dimulai ulang untuk melepas RAM", self.idle_sec // 60)
@@ -243,6 +244,15 @@ def serve():
     global ENGINE
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s ocr: %(message)s")
     ENGINE = Engine()
+    if os.getenv("OCR_PRELOAD", "1") != "0":     # muat model sejak awal supaya foto pertama tidak menunggu
+        def _preload():
+            try:
+                with ENGINE.lock:
+                    ENGINE.load()
+            except Exception as e:  # noqa: BLE001
+                if not LAST_ERROR:
+                    _fatal(f"{type(e).__name__}: {e}")
+        threading.Thread(target=_preload, daemon=True).start()
     port = int(OCR_URL.rsplit(":", 1)[-1].split("/")[0])
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     log.info("Layanan OCR siap di 127.0.0.1:%d (%s)", port, ENGINE.name)

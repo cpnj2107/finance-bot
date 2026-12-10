@@ -221,7 +221,7 @@ def ocr_image(data: bytes) -> OCRResult:
                      variants=results, size=(w, h), low_res=low)
 
 
-def ocr_pdf(data: bytes) -> OCRResult:
+def ocr_pdf(data: bytes, engine: str | None = None) -> OCRResult:
     import pdfplumber
 
     texts: list[str] = []
@@ -239,7 +239,7 @@ def ocr_pdf(data: bytes) -> OCRResult:
             pil = p.to_image(resolution=250).original
             buf = io.BytesIO()
             pil.save(buf, format="PNG")
-            r = ocr_image(buf.getvalue())
+            r = _image_engine(buf.getvalue(), engine)
             out.append(r.text)
             confs.append(r.confidence)
     return OCRResult("\n".join(out), sum(confs) / max(1, len(confs)),
@@ -297,25 +297,42 @@ def ocr_paddle(data: bytes) -> OCRResult:
                      size=(w, h), low_res=min(w, h) < LOW_RES_SIDE if w and h else False)
 
 
-def extract_text(data: bytes, filename: str = "", mime: str = "", engine: str | None = None) -> OCRResult:
-    """engine: tesseract | paddle | gabungan (bawaan dari OCR_ENGINE di .env)."""
-    if data[:4] == b"%PDF" or filename.lower().endswith(".pdf") or mime == "application/pdf":
-        return ocr_pdf(data)
-    engine = (engine or config.OCR_ENGINE or "tesseract").lower()
-    if engine in ("paddle", "gabungan"):
-        from . import ocrsvc
+def _combine(pres: OCRResult, tres: OCRResult) -> OCRResult:
+    """Hasil PaddleOCR dihitung dua kali dalam voting, ditambah semua varian Tesseract."""
+    tres.variants = [pres.variants[0], (pres.text, pres.confidence, "paddle#2")] + list(tres.variants)
+    if pres.text.strip():
+        tres.text, tres.confidence, tres.method = pres.text, pres.confidence, pres.method + "+tesseract"
+    return tres
 
-        try:
-            pres = ocr_paddle(data)
-        except (ocrsvc.OcrUnavailable, ocrsvc.OcrError) as e:
-            log.warning("PaddleOCR tidak tersedia (%s); memakai Tesseract", e)
-            return ocr_image(data)
-        if engine == "paddle":
-            return pres
-        tres = ocr_image(data)
-        # gabungan: hasil PaddleOCR dihitung dua kali dalam voting, ditambah semua varian Tesseract
-        tres.variants = [pres.variants[0], (pres.text, pres.confidence, "paddle#2")] + list(tres.variants)
-        if pres.text.strip():
-            tres.text, tres.confidence, tres.method = pres.text, pres.confidence, pres.method
-        return tres
-    return ocr_image(data)
+
+def _paddle_sure(pres: OCRResult) -> bool:
+    """PaddleOCR cukup yakin: nominal ditemukan dari baris yang jelas dan keyakinan parser tinggi."""
+    from .receipt_parser import parse_receipt
+
+    r = parse_receipt(pres.text)
+    return bool(r.amount) and r.confidence >= 0.6 and not r.alternatives and pres.confidence >= 75
+
+
+def _image_engine(data: bytes, engine: str | None = None) -> OCRResult:
+    engine = (engine or config.OCR_ENGINE or "tesseract").lower()
+    if engine not in ("paddle", "gabungan"):
+        return ocr_image(data)
+    from . import ocrsvc
+
+    try:
+        pres = ocr_paddle(data)
+    except (ocrsvc.OcrUnavailable, ocrsvc.OcrError) as e:
+        log.warning("PaddleOCR tidak tersedia (%s); memakai Tesseract", e)
+        return ocr_image(data)
+    if engine == "paddle" and _paddle_sure(pres):
+        return pres                       # cepat: PaddleOCR yakin
+    # gabungan, atau PaddleOCR ragu -> diperiksa ulang bersama Tesseract (voting)
+    return _combine(pres, ocr_image(data))
+
+
+def extract_text(data: bytes, filename: str = "", mime: str = "", engine: str | None = None) -> OCRResult:
+    """engine: tesseract | paddle (PaddleOCR; Tesseract ikut membantu hanya bila ragu) | gabungan (selalu
+    keduanya). Bawaan dari OCR_ENGINE di .env. Bila layanan PaddleOCR mati, otomatis Tesseract."""
+    if data[:4] == b"%PDF" or filename.lower().endswith(".pdf") or mime == "application/pdf":
+        return ocr_pdf(data, engine)
+    return _image_engine(data, engine)

@@ -299,8 +299,7 @@ EOF
       on|pasang|aktif)
         [[ -f /etc/systemd/system/financebot-ocr.service && -f "$APP_DIR/requirements-ocr.txt" ]] \
           || { echo "Versi aplikasi di VPS belum mendukung PaddleOCR. Jalankan dulu: sudo financebot cek-update (tunggu 2 menit)"; exit 1; }
-        echo "== Uji coba OCR PaddleOCR (PP-OCRv6, gratis, berjalan di VPS ini) =="
-        echo "Bot TETAP memakai Tesseract sampai Anda memilih mesin lain (sudo financebot ocr-mesin ...)."
+        echo "== Pasang OCR PaddleOCR (PP-OCRv6, gratis, berjalan di VPS ini) untuk semua bot =="
         echo "1/3 Menyiapkan lingkungan Python terpisah + library (±550 MB, 2–4 menit)…"
         # OpenCV yang dibawa PaddleOCR butuh libGL & glib (tidak ada di Ubuntu server minimal)
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 >/dev/null 2>&1 \
@@ -317,7 +316,7 @@ EOF
           echo "[GAGAL] Impor PaddleOCR gagal. Penyebab:"; echo "$imp_err" | tail -5; exit 1
         fi
         set_env "$main" OCR_PADDLE 1
-        grep -qE '^OCR_PADDLE_MODEL=' "$main" || set_env "$main" OCR_PADDLE_MODEL small
+        grep -qE '^OCR_PADDLE_MODEL=' "$main" || set_env "$main" OCR_PADDLE_MODEL medium
         mkdir -p "$APP_DIR/data/paddleocr" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/paddleocr"
         rm -f "$APP_DIR/data/paddleocr/last_error.txt"
         systemctl daemon-reload
@@ -327,11 +326,28 @@ EOF
         echo "2/3 Mengunduh & memuat model PP-OCRv6 $(get_env "$main" OCR_PADDLE_MODEL) (sekali saja)…"
         out="$(curl -s --max-time 900 "$ocr_url/warmup")"
         echo "$out" | grep -q '"ok"' || { echo "[GAGAL] $out"; journalctl -u financebot-ocr -n 25 --no-pager; exit 1; }
-        echo "3/3 Siap. RAM terpakai VPS: $(free -m | awk '/^Mem/{print $3" / "$2" MB"}')"
+        echo "3/3 Mengaktifkan PaddleOCR untuk semua bot…"
+        for envf in "$main" "$INST_ROOT"/*/.env; do [[ -f "$envf" ]] && set_env "$envf" OCR_ENGINE paddle; done
+        systemctl restart "$SVC"; for n in $(instances); do systemctl restart "financebot@$n"; done
+        sleep 3
+        probe="$(cd "$APP_DIR" && "$APP_DIR/.venv/bin/python" - <<'PYEOF' 2>&1
+import io, time
+from PIL import Image, ImageDraw
+from bot import ocrsvc
+im = Image.new("RGB", (900, 300), "white"); d = ImageDraw.Draw(im)
+d.text((40, 60), "TOTAL BELANJA        27,000", fill="black"); d.text((40, 140), "TUNAI 100,000", fill="black")
+b = io.BytesIO(); im.save(b, "PNG"); t = time.time()
+r = ocrsvc.recognize(b.getvalue())
+print(f"{len(r['items'])} potongan teks dalam {time.time() - t:.1f} dtk ({r['model']})")
+PYEOF
+)"
+        echo "    Uji baca: $probe"
+        echo "    RAM terpakai VPS: $(free -m | awk '/^Mem/{print $3" / "$2" MB"}')"
         echo
-        echo "[OK] PaddleOCR siap diuji. Langkah berikutnya:"
-        echo "     sudo financebot ocr-banding            # bandingkan dengan Tesseract pada struk tersimpan"
-        echo "     sudo financebot ocr-mesin gabungan     # (bila hasilnya lebih baik) jadikan mesin bot"
+        echo "[OK] Semua bot sekarang membaca foto dengan PaddleOCR (Tesseract hanya membantu bila PaddleOCR ragu)."
+        echo "     Cek akurasi pada struk tersimpan : sudo financebot ocr-banding"
+        echo "     Lebih cepat (sedikit kurang akurat): sudo financebot ocr-paddle model small"
+        echo "     Kembali ke Tesseract             : sudo financebot ocr-mesin tesseract"
         ;;
       off|mati)
         systemctl disable --now -q financebot-ocr 2>/dev/null || true
@@ -342,7 +358,7 @@ EOF
         ;;
       model)
         m="${3:-}"
-        [[ "$m" =~ ^(tiny|small|medium)$ ]] || { echo "Pakai: sudo financebot ocr-paddle model tiny|small|medium   (sekarang: $(get_env "$main" OCR_PADDLE_MODEL | grep . || echo small))"; exit 1; }
+        [[ "$m" =~ ^(tiny|small|medium)$ ]] || { echo "Pakai: sudo financebot ocr-paddle model tiny|small|medium   (sekarang: $(get_env "$main" OCR_PADDLE_MODEL | grep . || echo medium))"; exit 1; }
         set_env "$main" OCR_PADDLE_MODEL "$m"
         systemctl restart financebot-ocr; sleep 3
         echo "Mengunduh & memuat PP-OCRv6 $m…"; curl -s --max-time 900 "$ocr_url/warmup"; echo
@@ -460,7 +476,7 @@ Finance Bot — perintah   ([NAMA] = bot tambahan; tanpa NAMA = bot utama)
   sudo financebot passcode [NAMA]   atur/ganti passcode login aplikasi web
   sudo financebot pemilik           nama & nomor e-wallet sendiri (transfer ke sini = pindah dana)
   sudo financebot suara [off|status] aktifkan pesan suara (Whisper lokal) untuk semua bot
-  sudo financebot ocr-paddle [off|status|model X]  uji coba OCR PaddleOCR PP-OCRv6 (tanpa mengganti mesin bot)
+  sudo financebot ocr-paddle [off|status|model X]  pasang & aktifkan OCR PaddleOCR PP-OCRv6 untuk semua bot
   sudo financebot ocr-banding [NAMA|FOLDER] [N]   bandingkan Tesseract vs PaddleOCR pada struk tersimpan
   sudo financebot ocr-mesin tesseract|paddle|gabungan  pilih mesin OCR semua bot
   financebot app [NAMA]             alamat aplikasi web

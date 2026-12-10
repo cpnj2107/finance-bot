@@ -308,9 +308,10 @@ Ketik (atau ucapkan lewat pesan suara) pertanyaan seperti:
 Berbasis aturan (tanpa LLM). Kata yang dicari juga dicocokkan dengan rincian barang di struk belanja.
 Lihat contoh lain dengan /tanya.
 
-## OCR PaddleOCR (PP-OCRv6) — tahap uji coba
+## OCR PaddleOCR (PP-OCRv6)
 
-Bot tetap memakai Tesseract sampai Anda memilih mesin lain. PaddleOCR berjalan sebagai satu layanan bersama
+`sudo financebot ocr-paddle` memasang dan langsung mengaktifkan PaddleOCR (model medium, selalu siaga di memori)
+untuk semua bot; Tesseract hanya ikut membaca bila PaddleOCR ragu (total tidak ketemu / keyakinan rendah). PaddleOCR berjalan sebagai satu layanan bersama
 (`financebot-ocr`) di lingkungan Python terpisah (`.venv-ocr`) dengan onnxruntime: tanpa framework PaddlePaddle,
 tanpa GPU, gratis, dan foto tidak keluar dari VPS. Hasil PaddleOCR berupa kotak teks berkoordinat, lalu disusun
 ulang menjadi baris yang toleran terhadap foto miring sebelum masuk parser yang sama.

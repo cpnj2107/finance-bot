@@ -152,3 +152,19 @@ def test_bench_folder_keys_from_filename(tmp_path, monkeypatch, capsys):
     assert ocr_bench.main([str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "hanya Tesseract" in out and "RINGKASAN" in out
+
+
+def test_paddle_unsure_gets_tesseract_help(paddle_server):
+    """PaddleOCR tidak menemukan total -> Tesseract ikut membaca (voting); bila yakin -> PaddleOCR saja."""
+    paddle_server.model = FakePaddle([_box("TOKO CONTOH", 50, 100, 200, deg=0), _box("terima kasih", 50, 160, 200, deg=0)])
+    data = (SAMPLES / "struk_indomaret.jpg").read_bytes()
+    res = ocr.extract_text(data, "s.jpg", engine="paddle")
+    assert "+tesseract" in res.method and len(res.variants) >= 3
+    paddle_server.model = FakePaddle(_receipt_boxes(-5.0))
+    res = ocr.extract_text(_png_bytes(), "s.png", engine="paddle")
+    assert res.method.startswith("paddle:") and "+tesseract" not in res.method and len(res.variants) == 1
+
+
+def test_engine_default_tier_medium(monkeypatch):
+    monkeypatch.delenv("OCR_PADDLE_MODEL", raising=False)
+    assert ocrsvc.Engine().name == "PP-OCRv6_medium"
