@@ -49,6 +49,7 @@ COMMANDS = [
     ("piutang", "Catat piutang", h.cmd_piutang),
     ("bayar", "Pelunasan hutang/piutang", h.cmd_bayar),
     ("rutin", "Transaksi rutin otomatis", h.cmd_rutin),
+    ("tx", "Buka transaksi berdasarkan nomor: /tx 21 22", h.cmd_tx),
     ("hapus", "Hapus transaksi", h.cmd_hapus),
     ("undo", "Batalkan transaksi terakhir", h.cmd_undo),
     ("export", "Export Excel", h.cmd_export),

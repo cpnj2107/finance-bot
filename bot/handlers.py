@@ -236,6 +236,23 @@ def date_kb(prefix: str) -> K:
     return K(rows)
 
 
+def far_date_note(d: date) -> str:
+    """Peringatan bila tanggal hasil baca jauh dari hari ini (salah baca tahun/bulan sering terjadi)."""
+    t = today()
+    if (t - d).days > 45 or d.year != t.year and (t - d).days > 7:
+        return (f"⚠️ Tanggal terbaca {d:%d/%m/%Y} — jauh dari hari ini. Pastikan benar (tombol 📅 Tanggal), "
+                "kalau tidak transaksi masuk ke bulan/tahun lain.")
+    return ""
+
+
+def other_month_note(d: date) -> str:
+    t = today()
+    if (d.year, d.month) != (t.year, t.month):
+        return (f"\n\nℹ️ Tersimpan di <b>{NAMA_BULAN[d.month]} {d.year}</b>, jadi tidak tampil di daftar & laporan "
+                "bulan ini. Salah tanggal? Tekan ✏️ lalu ubah tanggalnya.")
+    return ""
+
+
 async def after_save(update: Update, uid: int, tx_id: int, low_conf: bool = False, quiet: bool = False):
     t = db.get_tx(tx_id, uid)
     text = tx_card(t)
@@ -245,6 +262,7 @@ async def after_save(update: Update, uid: int, tx_id: int, low_conf: bool = Fals
             text += "\n\n" + alert
     if t["type"] != "transfer" and t["account_id"]:
         text += f"\n\n👛 Saldo {esc(t['acc_name'])}: {rupiah(db.balance(t['account_id']))}"
+    text += other_month_note(date.fromisoformat(t["date"]))
     if low_conf:
         text += "\n\n❔ Kategori belum yakin, pilih yang benar (bot akan mengingatnya):"
         await reply(update, text, cat_kb(uid, t["type"], f"tcs:{tx_id}"))
@@ -364,7 +382,7 @@ async def send_history(update: Update, uid: int, page: int, search: str | None =
     if search:
         tot_e = sum(t["amount"] for t in rows if t["type"] == "expense")
         lines.append(f"\nΣ pengeluaran di daftar ini: {rupiah(tot_e)}")
-    lines.append("\nKetik <code>/hapus ID</code> untuk menghapus atau tap tombol untuk lihat detail.")
+    lines.append("\nKetik <code>#ID</code> (mis. <code>#21</code>) untuk membuka, <code>/hapus ID</code> untuk menghapus, atau tap tombol.")
     nav = []
     key = (search or "")[:20]
     if page > 0:
@@ -386,6 +404,29 @@ async def cmd_cari(update: Update, ctx):
     if not q:
         return await reply(update, "Contoh: <code>/cari kopi</code>")
     await send_history(update, _uid(update), 0, search=q)
+
+
+async def show_tx_ids(update: Update, uid: int, ids: list[int]):
+    missing = []
+    for tx_id in ids[:10]:
+        t = db.get_tx(tx_id, uid)
+        if not t:
+            missing.append(f"#{tx_id}")
+            continue
+        await reply(update, tx_card(t) + other_month_note(date.fromisoformat(t["date"])), tx_kb(tx_id, t["type"]))
+    if missing:
+        await reply(update, f"Transaksi {', '.join(missing)} tidak ditemukan (mungkin sudah dihapus).")
+
+
+@guard
+async def cmd_tx(update: Update, ctx):
+    ids = [int(x) for x in re.findall(r"\d+", " ".join(_args(ctx)))]
+    if not ids:
+        last = db.last_tx(_uid(update))
+        if not last:
+            return await reply(update, "Belum ada transaksi.")
+        ids = [last["id"]]
+    await show_tx_ids(update, _uid(update), ids)
 
 
 @guard
@@ -858,6 +899,10 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if awaiting:
         return await handle_await(update, ctx, awaiting, text)
 
+    # "#21" / "#21 #22 23" -> buka kartu transaksi tersebut
+    if re.fullmatch(r"\s*#\d+(?:[\s,]+#?\d+)*\s*", text):
+        return await show_tx_ids(update, _uid(update), [int(x) for x in re.findall(r"\d+", text)])
+
     # pertanyaan ("berapa habis buat kopi bulan ini?") -> jawab, bukan dicatat
     if not ctx.user_data.get("quick_type"):
         from . import ask
@@ -1186,6 +1231,10 @@ async def read_document(ctx, uid: int, actor: int, data: bytes, fname: str, mime
         "amount_line": r.amount_line,
         "alternatives": list(r.alternatives or []),
     }
+    warn = far_date_note(pend["date"])
+    if warn:
+        pend["notes"] = list(pend["notes"]) + [warn]
+        pend["confidence"] = min(pend.get("confidence") or 0, 0.5)
     dup = db.find_duplicate(uid, r.amount, pend["date"], ocr.image_hash, r.ref_no or None)
     if dup:
         pend["dup"] = dup["id"]
@@ -1730,6 +1779,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                              f"<b>{rupiah(t['amount'])}</b>")
             t0 = db.get_tx(ids[0], uid)
             lines.append(f"\nTanggal {date.fromisoformat(t0['date']):%d/%m/%Y} · dompet {esc(t0['acc_name'] or '-')}")
+            lines.append(other_month_note(date.fromisoformat(t0["date"])).strip())
             if t0["account_id"]:
                 lines.append(f"👛 Saldo {esc(t0['acc_name'])}: {rupiah(db.balance(t0['account_id']))}")
             lines.append("Rincian barang tersimpan di tiap transaksi (tombol 🧾 di /riwayat).")
@@ -1784,6 +1834,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                     text += "\n\n" + alert
             if t["account_id"]:
                 text += f"\n\n👛 Saldo {esc(t['acc_name'])}: {rupiah(db.balance(t['account_id']))}"
+            text += other_month_note(date.fromisoformat(t["date"]))
             return await edit(text, tx_kb(tx_id, t["type"]))
 
     # ---------- import mutasi

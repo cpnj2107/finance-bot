@@ -323,3 +323,40 @@ def test_deskew_tilted_photo():
     s = 800 / max(bw.shape)
     bw = cv2.resize(bw, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bw
     assert ocr._skew_score(bw, 0) >= max(ocr._skew_score(bw, a) for a in (-3, -1.5, 1.5, 3))
+
+
+def test_far_date_warning_and_open_by_number(app_env, monkeypatch):
+    """Tanggal struk terbaca setahun lalu: kartu memberi peringatan, setelah simpan diberi tahu bulannya,
+    dan transaksi bisa dibuka lewat '#ID' / '/tx ID'."""
+    from datetime import timedelta
+
+    from telegram import Update
+
+    from bot import handlers as h
+    from bot.main import build_app
+    from bot.utils import today
+    d = app_env
+    old = today() - timedelta(days=365)
+    text = MINI.format(item="26,827", total="27,000", kembali="73,000").replace(
+        "Tgl. 10-12-2026", f"Tgl. {old:%d-%m-%Y}")
+    monkeypatch.setattr(h, "extract_text", lambda data, fname="", mime="": OCRResult(
+        text=text, confidence=80, image_hash="far1", method="t"))
+
+    async def run():
+        app = build_app(request=(sim.FakeRequest(), sim.FakeRequest()))
+        await app.initialize()
+        send = lambda u: app.process_update(Update.de_json(u, app.bot))  # noqa: E731
+        await send(sim.upd(text="/start"))
+        await send(sim.upd(photo=SAMPLES / "struk_indomaret.jpg"))
+        assert "jauh dari hari ini" in _texts()[-1]
+        await send(sim.upd(cb=_cb("ps:")))
+        assert "tidak tampil di daftar" in _texts()[-1]
+        tx_id = d.q1("SELECT id FROM transactions")["id"]
+        await send(sim.upd(text=f"#{tx_id}"))
+        assert f"#{tx_id}" in _texts()[-1] and "27.000" in _texts()[-1]
+        await send(sim.upd(text=f"/tx {tx_id} 999"))
+        assert "#999 tidak ditemukan" in _texts()[-1]
+        await app.shutdown()
+
+    asyncio.run(run())
+    assert d.q1("SELECT COUNT(*) n FROM transactions")["n"] == 1
