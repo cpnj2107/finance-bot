@@ -304,7 +304,10 @@ EOF
         echo "1/3 Menyiapkan lingkungan Python terpisah + library (±550 MB, 2–4 menit)…"
         [[ -x "$APP_DIR/.venv-ocr/bin/python" ]] || python3 -m venv "$APP_DIR/.venv-ocr" || { echo "[GAGAL] python3 -m venv"; exit 1; }
         "$APP_DIR/.venv-ocr/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
-        "$APP_DIR/.venv-ocr/bin/pip" install -q -r "$APP_DIR/requirements-ocr.txt" || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
+        echo "    (daftar paket yang diunduh tampil di bawah; ini wajar dan bisa 5–10 menit)"
+        "$APP_DIR/.venv-ocr/bin/pip" install --progress-bar off -r "$APP_DIR/requirements-ocr.txt" 2>&1 \
+          | grep --line-buffered -E "^(Collecting|Downloading|Installing|Successfully|ERROR)" | sed -u 's/^/    /'
+        [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
         set_env "$main" OCR_PADDLE 1
         grep -qE '^OCR_PADDLE_MODEL=' "$main" || set_env "$main" OCR_PADDLE_MODEL small
         mkdir -p "$APP_DIR/data/paddleocr" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/paddleocr"
@@ -380,7 +383,9 @@ EOF
         echo "RAM VPS ${mem} MB. Model 'small' memakai ±700 MB saat dipakai dan dilepas otomatis setelah 20 menit diam."
         (( mem >= 1800 )) || { read -rp "RAM kurang dari 2 GB; tetap pasang? (y/n) [n]: " yn; [[ "$yn" =~ ^[yY] ]] || exit 1; }
         echo "1/3 Memasang library (±400 MB, 1–3 menit)…"
-        "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements-voice.txt" || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
+        "$APP_DIR/.venv/bin/pip" install --progress-bar off -r "$APP_DIR/requirements-voice.txt" 2>&1 \
+          | grep --line-buffered -E "^(Collecting|Downloading|Installing|Successfully|ERROR)" | sed -u 's/^/    /'
+        [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
         set_env "$main" VOICE_ENABLED 1
         grep -qE '^VOICE_MODEL=' "$main" || set_env "$main" VOICE_MODEL small
         mkdir -p "$APP_DIR/data/whisper" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/whisper"
