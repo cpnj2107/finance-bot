@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import io
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ class OCRResult:
     low_res: bool = False
 
 
+log = logging.getLogger(__name__)
 LOW_RES_SIDE = 600   # sisi terpendek < 600 px = foto kecil (screenshot diperkecil, foto dari jauh)
 
 
@@ -226,7 +228,76 @@ def ocr_pdf(data: bytes) -> OCRResult:
                      hashlib.sha1(data).hexdigest()[:16], "pdf-ocr")
 
 
-def extract_text(data: bytes, filename: str = "", mime: str = "") -> OCRResult:
+def lines_from_items(items: list[dict]) -> list[str]:
+    """Susun potongan teks PaddleOCR (teks + poligon) menjadi baris, toleran foto miring.
+
+    Sudut kemiringan diperkirakan dari tepi atas kotak-kotak yang lebar; semua titik tengah diputar balik
+    dengan sudut itu, lalu potongan yang sejajar digabung menjadi satu baris (kiri -> kanan). Dengan begitu
+    "Total Belanja" dan "27,000" yang berjauhan di kanan tetap jatuh di baris yang sama."""
+    boxes = []
+    for it in items or []:
+        pts = np.asarray(it.get("poly") or [], dtype=float).reshape(-1, 2)
+        txt = str(it.get("text") or "").strip()
+        if len(pts) < 4 or not txt:
+            continue
+        xs, ys = pts[:, 0], pts[:, 1]
+        w = float(np.hypot(*(pts[1] - pts[0])))
+        h = float(np.hypot(*(pts[3] - pts[0]))) or float(ys.max() - ys.min()) or 1.0
+        boxes.append({"text": txt, "cx": float(xs.mean()), "cy": float(ys.mean()), "h": h, "w": w,
+                      "ang": float(np.arctan2(pts[1][1] - pts[0][1], pts[1][0] - pts[0][0]))})
+    if not boxes:
+        return []
+    wide = [b["ang"] for b in boxes if b["w"] > 2.5 * b["h"]]
+    theta = float(np.median(wide)) if wide else 0.0
+    if abs(theta) > np.radians(20):
+        theta = 0.0
+    c, s_ = np.cos(theta), np.sin(theta)
+    for b in boxes:
+        b["x"] = b["cx"] * c + b["cy"] * s_
+        b["y"] = -b["cx"] * s_ + b["cy"] * c
+    med_h = float(np.median([b["h"] for b in boxes]))
+    rows: list[list[dict]] = []
+    for b in sorted(boxes, key=lambda b: b["y"]):
+        if rows and abs(b["y"] - np.mean([r["y"] for r in rows[-1]])) < 0.55 * med_h:
+            rows[-1].append(b)
+        else:
+            rows.append([b])
+    return [" ".join(b["text"] for b in sorted(r, key=lambda b: b["x"])) for r in rows]
+
+
+def ocr_paddle(data: bytes) -> OCRResult:
+    """OCR lewat layanan PaddleOCR lokal (PP-OCRv6). Melempar ocrsvc.OcrUnavailable bila layanan mati."""
+    from . import ocrsvc
+
+    res = ocrsvc.recognize(data)
+    items = res.get("items") or []
+    text = "\n".join(lines_from_items(items))
+    conf = (sum(it.get("score", 0) for it in items) / len(items) * 100) if items else 0.0
+    w, h = (res.get("size") or [0, 0])[:2]
+    return OCRResult(text=text, confidence=conf, image_hash=perceptual_hash(data),
+                     method=f"paddle:{res.get('model', 'PP-OCRv6')}", variants=[(text, conf, "paddle")],
+                     size=(w, h), low_res=min(w, h) < LOW_RES_SIDE if w and h else False)
+
+
+def extract_text(data: bytes, filename: str = "", mime: str = "", engine: str | None = None) -> OCRResult:
+    """engine: tesseract | paddle | gabungan (bawaan dari OCR_ENGINE di .env)."""
     if data[:4] == b"%PDF" or filename.lower().endswith(".pdf") or mime == "application/pdf":
         return ocr_pdf(data)
+    engine = (engine or config.OCR_ENGINE or "tesseract").lower()
+    if engine in ("paddle", "gabungan"):
+        from . import ocrsvc
+
+        try:
+            pres = ocr_paddle(data)
+        except (ocrsvc.OcrUnavailable, ocrsvc.OcrError) as e:
+            log.warning("PaddleOCR tidak tersedia (%s); memakai Tesseract", e)
+            return ocr_image(data)
+        if engine == "paddle":
+            return pres
+        tres = ocr_image(data)
+        # gabungan: hasil PaddleOCR dihitung dua kali dalam voting, ditambah semua varian Tesseract
+        tres.variants = [pres.variants[0], (pres.text, pres.confidence, "paddle#2")] + list(tres.variants)
+        if pres.text.strip():
+            tres.text, tres.confidence, tres.method = pres.text, pres.confidence, pres.method
+        return tres
     return ocr_image(data)

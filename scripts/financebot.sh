@@ -291,6 +291,82 @@ EOF
     sub="${1#pindah-}"; shift
     bash "$APP_DIR/scripts/pindah.sh" "$sub" "$@"
     ;;
+  ocr-paddle)
+    need_root ocr-paddle
+    main="$APP_DIR/.env"
+    ocr_url="http://127.0.0.1:$(get_env "$main" OCR_PORT | grep . || echo 8097)"
+    case "${2:-on}" in
+      on|pasang|aktif)
+        [[ -f /etc/systemd/system/financebot-ocr.service && -f "$APP_DIR/requirements-ocr.txt" ]] \
+          || { echo "Versi aplikasi di VPS belum mendukung PaddleOCR. Jalankan dulu: sudo financebot cek-update (tunggu 2 menit)"; exit 1; }
+        echo "== Uji coba OCR PaddleOCR (PP-OCRv6, gratis, berjalan di VPS ini) =="
+        echo "Bot TETAP memakai Tesseract sampai Anda memilih mesin lain (sudo financebot ocr-mesin ...)."
+        echo "1/3 Menyiapkan lingkungan Python terpisah + library (±550 MB, 2–4 menit)…"
+        [[ -x "$APP_DIR/.venv-ocr/bin/python" ]] || python3 -m venv "$APP_DIR/.venv-ocr" || { echo "[GAGAL] python3 -m venv"; exit 1; }
+        "$APP_DIR/.venv-ocr/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
+        "$APP_DIR/.venv-ocr/bin/pip" install -q -r "$APP_DIR/requirements-ocr.txt" || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
+        set_env "$main" OCR_PADDLE 1
+        grep -qE '^OCR_PADDLE_MODEL=' "$main" || set_env "$main" OCR_PADDLE_MODEL small
+        mkdir -p "$APP_DIR/data/paddleocr" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/paddleocr"
+        systemctl daemon-reload
+        systemctl enable -q financebot-ocr && systemctl restart financebot-ocr
+        for _ in $(seq 1 30); do curl -sf --max-time 2 "$ocr_url/healthz" >/dev/null && break; sleep 1; done
+        curl -sf --max-time 2 "$ocr_url/healthz" >/dev/null || { echo "[GAGAL] Layanan OCR tidak menyala:"; journalctl -u financebot-ocr -n 25 --no-pager; exit 1; }
+        echo "2/3 Mengunduh & memuat model PP-OCRv6 $(get_env "$main" OCR_PADDLE_MODEL) (sekali saja)…"
+        out="$(curl -s --max-time 900 "$ocr_url/warmup")"
+        echo "$out" | grep -q '"ok"' || { echo "[GAGAL] $out"; journalctl -u financebot-ocr -n 25 --no-pager; exit 1; }
+        echo "3/3 Siap. RAM terpakai VPS: $(free -m | awk '/^Mem/{print $3" / "$2" MB"}')"
+        echo
+        echo "[OK] PaddleOCR siap diuji. Langkah berikutnya:"
+        echo "     sudo financebot ocr-banding            # bandingkan dengan Tesseract pada struk tersimpan"
+        echo "     sudo financebot ocr-mesin gabungan     # (bila hasilnya lebih baik) jadikan mesin bot"
+        ;;
+      off|mati)
+        systemctl disable --now -q financebot-ocr 2>/dev/null || true
+        set_env "$main" OCR_PADDLE 0
+        for envf in "$main" "$INST_ROOT"/*/.env; do [[ -f "$envf" ]] && set_env "$envf" OCR_ENGINE tesseract; done
+        systemctl restart "$SVC"; for n in $(instances); do systemctl restart "financebot@$n"; done
+        echo "PaddleOCR dimatikan; semua bot kembali memakai Tesseract."
+        ;;
+      model)
+        m="${3:-}"
+        [[ "$m" =~ ^(tiny|small|medium)$ ]] || { echo "Pakai: sudo financebot ocr-paddle model tiny|small|medium   (sekarang: $(get_env "$main" OCR_PADDLE_MODEL | grep . || echo small))"; exit 1; }
+        set_env "$main" OCR_PADDLE_MODEL "$m"
+        systemctl restart financebot-ocr; sleep 3
+        echo "Mengunduh & memuat PP-OCRv6 $m…"; curl -s --max-time 900 "$ocr_url/warmup"; echo
+        ;;
+      status)
+        systemctl --no-pager status financebot-ocr | head -n 5
+        curl -s --max-time 3 "$ocr_url/healthz" || echo "(layanan tidak menjawab)"; echo
+        echo "Mesin OCR bot: $(get_env "$main" OCR_ENGINE | grep . || echo tesseract)"
+        journalctl -u financebot-ocr -n 15 --no-pager
+        ;;
+      *) echo "Pakai: sudo financebot ocr-paddle [on|off|status|model tiny|small|medium]"; exit 1 ;;
+    esac
+    ;;
+  ocr-mesin)
+    need_root ocr-mesin
+    m="${2:-}"
+    [[ "$m" =~ ^(tesseract|paddle|gabungan)$ ]] || { echo "Pakai: sudo financebot ocr-mesin tesseract|paddle|gabungan   (sekarang: $(get_env "$APP_DIR/.env" OCR_ENGINE | grep . || echo tesseract))"; exit 1; }
+    if [[ "$m" != tesseract ]] && ! systemctl is-active -q financebot-ocr; then
+      echo "Layanan PaddleOCR belum aktif. Jalankan dulu: sudo financebot ocr-paddle"; exit 1
+    fi
+    for envf in "$APP_DIR/.env" "$INST_ROOT"/*/.env; do [[ -f "$envf" ]] && set_env "$envf" OCR_ENGINE "$m"; done
+    systemctl restart "$SVC"; for n in $(instances); do systemctl restart "financebot@$n"; done
+    echo "Mesin OCR semua bot: $m (bila layanan PaddleOCR mati, otomatis kembali ke Tesseract)."
+    ;;
+  ocr-banding)
+    need_root ocr-banding
+    target="${2:-}"; maks="${3:-30}"
+    if [[ -n "$target" && -d "$target" ]]; then
+      envf="$APP_DIR/.env"; src=("$target")
+    elif [[ -n "$target" && -f "$INST_ROOT/$target/.env" ]]; then
+      envf="$INST_ROOT/$target/.env"; src=()
+    else
+      envf="$APP_DIR/.env"; src=(); [[ "$target" =~ ^[0-9]+$ ]] && maks="$target"
+    fi
+    cd "$APP_DIR" && FINANCEBOT_ENV="$envf" "$APP_DIR/.venv/bin/python" -m bot.ocr_bench "${src[@]}" --maks "$maks"
+    ;;
   suara|voice)
     need_root suara
     main="$APP_DIR/.env"
@@ -369,6 +445,9 @@ Finance Bot — perintah   ([NAMA] = bot tambahan; tanpa NAMA = bot utama)
   sudo financebot passcode [NAMA]   atur/ganti passcode login aplikasi web
   sudo financebot pemilik           nama & nomor e-wallet sendiri (transfer ke sini = pindah dana)
   sudo financebot suara [off|status] aktifkan pesan suara (Whisper lokal) untuk semua bot
+  sudo financebot ocr-paddle [off|status|model X]  uji coba OCR PaddleOCR PP-OCRv6 (tanpa mengganti mesin bot)
+  sudo financebot ocr-banding [NAMA|FOLDER] [N]   bandingkan Tesseract vs PaddleOCR pada struk tersimpan
+  sudo financebot ocr-mesin tesseract|paddle|gabungan  pilih mesin OCR semua bot
   financebot app [NAMA]             alamat aplikasi web
   sudo financebot cek-update        cek pembaruan sekarang (semua bot ikut terupdate)
   sudo financebot rollback          kembali ke versi sebelum update terakhir

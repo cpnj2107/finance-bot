@@ -308,3 +308,22 @@ Ketik (atau ucapkan lewat pesan suara) pertanyaan seperti:
 Berbasis aturan (tanpa LLM). Kata yang dicari juga dicocokkan dengan rincian barang di struk belanja.
 Lihat contoh lain dengan /tanya.
 
+## OCR PaddleOCR (PP-OCRv6) — tahap uji coba
+
+Bot tetap memakai Tesseract sampai Anda memilih mesin lain. PaddleOCR berjalan sebagai satu layanan bersama
+(`financebot-ocr`) di lingkungan Python terpisah (`.venv-ocr`) dengan onnxruntime: tanpa framework PaddlePaddle,
+tanpa GPU, gratis, dan foto tidak keluar dari VPS. Hasil PaddleOCR berupa kotak teks berkoordinat, lalu disusun
+ulang menjadi baris yang toleran terhadap foto miring sebelum masuk parser yang sama.
+
+```
+sudo financebot ocr-paddle             # pasang + unduh model PP-OCRv6 small (sekali)
+sudo financebot ocr-banding            # bandingkan pada 30 struk tersimpan (kunci = nominal/tanggal yang Anda simpan)
+sudo financebot ocr-banding crabby 50  # bot tambahan, 50 struk
+sudo financebot ocr-banding /folder    # folder bebas; kunci opsional dari nama file: toko_27000_2026-12-10.jpg
+sudo financebot ocr-mesin gabungan     # pakai PaddleOCR + Tesseract (voting) untuk semua bot
+sudo financebot ocr-mesin tesseract    # kembali ke bawaan
+sudo financebot ocr-paddle model medium|small|tiny   # ganti ukuran model
+sudo financebot ocr-paddle off         # matikan & kembali ke Tesseract
+```
+Bila layanan PaddleOCR mati atau model belum siap, bot otomatis memakai Tesseract.
+

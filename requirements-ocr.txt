@@ -1,0 +1,4 @@
+# OCR PaddleOCR (opsional, tahap uji coba). Dipasang di .venv-ocr TERPISAH oleh: sudo financebot ocr-paddle
+# Mesin onnxruntime -> tidak perlu framework PaddlePaddle.
+paddleocr==3.7.0
+onnxruntime>=1.17

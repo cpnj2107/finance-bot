@@ -122,7 +122,7 @@ for inst in /opt/finance-bot-inst/*/; do   # bot tambahan ikut dibackup
 done
 
 # salinan versi lama untuk rollback
-rsync -a --delete --exclude 'data/' --exclude 'backups/' --exclude '.env' --exclude '.venv/' \
+rsync -a --delete --exclude 'data/' --exclude 'backups/' --exclude '.env' --exclude '.venv*/' \
   "$APP_DIR/" "$PREV_DIR/"
 
 # tulis info build lebih dulu (agar bot langsung menampilkannya); dipulihkan bila gagal

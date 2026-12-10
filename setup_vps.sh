@@ -108,7 +108,7 @@ mkdir -p "$APP_DIR"
 if [[ "$SRC_DIR" != "$APP_DIR" ]]; then
   info "Menyalin aplikasi ke $APP_DIR…"
   rsync -a --delete \
-    --exclude '.venv/' --exclude 'data/' --exclude 'backups/' --exclude '.env' --exclude '.git/' \
+    --exclude '.venv*/' --exclude 'data/' --exclude 'backups/' --exclude '.env' --exclude '.git/' \
     --exclude '.build*' --exclude '__pycache__/' --exclude '.pytest_cache/' \
     --exclude 'bot/static/chart.umd.min.js' \
     "$SRC_DIR/" "$APP_DIR/"
@@ -230,6 +230,10 @@ info "Memasang library Python (pertama kali bisa 2–5 menit)…"
 [[ -x "$APP_DIR/.venv/bin/python" ]] || python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install -q --upgrade pip >/dev/null
 "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements.txt" || die "Gagal memasang library Python"
+if [[ "$(get_env OCR_PADDLE)" == "1" && -x "$APP_DIR/.venv-ocr/bin/pip" && -f "$APP_DIR/requirements-ocr.txt" ]]; then
+  "$APP_DIR/.venv-ocr/bin/pip" install -q -r "$APP_DIR/requirements-ocr.txt" \
+    || warn "Library PaddleOCR gagal diperbarui; bot tetap memakai Tesseract (coba: sudo financebot ocr-paddle)"
+fi
 if [[ "$(get_env VOICE_ENABLED)" == "1" && -f "$APP_DIR/requirements-voice.txt" ]]; then
   "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements-voice.txt" \
     || warn "Library pesan suara gagal diperbarui; bot tetap berjalan (coba: sudo financebot suara)"
@@ -422,6 +426,39 @@ ReadWritePaths=$APP_DIR/data
 WantedBy=multi-user.target
 UNIT
 
+# OCR PaddleOCR bersama (lingkungan Python terpisah) — aktif bila OCR_PADDLE=1 (sudo financebot ocr-paddle)
+cat > /etc/systemd/system/financebot-ocr.service <<UNIT
+[Unit]
+Description=Finance Bot: OCR PaddleOCR PP-OCRv6 (uji coba, dipakai semua bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$APP_USER
+Group=$APP_USER
+WorkingDirectory=$APP_DIR
+ExecStart=$APP_DIR/.venv-ocr/bin/python -m bot.ocrsvc
+Restart=on-failure
+RestartSec=15
+Environment=PYTHONUNBUFFERED=1
+Environment=PADDLE_PDX_CACHE_HOME=$APP_DIR/data/paddleocr
+Environment=HF_HOME=$APP_DIR/data/paddleocr/hf
+Environment=HOME=$APP_DIR/data/paddleocr
+Environment=PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+Environment=OMP_NUM_THREADS=2
+MemoryMax=1500M
+Nice=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$APP_DIR/data
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
 ln -sf "$APP_DIR/scripts/financebot.sh" /usr/local/bin/financebot
 systemctl daemon-reload
 systemctl enable -q financebot.service financebot-backup.timer financebot-update.timer financebot-update.path
@@ -430,6 +467,9 @@ systemctl restart financebot.service
 systemctl start financebot-backup.timer financebot-update.timer financebot-update.path
 if [[ "$(get_env VOICE_ENABLED)" == "1" ]]; then
   systemctl enable -q financebot-stt.service && systemctl restart financebot-stt.service || true
+fi
+if [[ "$(get_env OCR_PADDLE)" == "1" && -x "$APP_DIR/.venv-ocr/bin/python" ]]; then
+  systemctl enable -q financebot-ocr.service && systemctl restart financebot-ocr.service || true
 fi
 # bot tambahan ikut dijalankan ulang dengan kode baru
 for inst in "$INST_ROOT"/*/; do
