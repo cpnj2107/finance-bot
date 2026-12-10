@@ -99,7 +99,11 @@ class Engine:
 
     def load(self):
         if self.model is None:
-            from paddleocr import PaddleOCR
+            try:
+                from paddleocr import PaddleOCR
+            except Exception as e:  # noqa: BLE001
+                _fatal(f"impor PaddleOCR gagal: {type(e).__name__}: {e}")
+                raise
 
             t0 = time.time()
             log.info("Memuat %s (unduh otomatis bila belum ada)…", self.name)
@@ -136,14 +140,15 @@ class Engine:
         return {"items": items, "size": [int(w), int(h)], "seconds": round(time.time() - t0, 2), "model": self.name}
 
     def _reaper(self):
+        # PaddleX tidak bisa memuat ulang model di proses yang sama, jadi "melepas model" = keluar dari proses;
+        # systemd menyalakannya lagi (tanpa model, hemat RAM) dan model dimuat saat ada foto berikutnya.
         while True:
             time.sleep(60)
             if self.model is not None and time.time() - self.last_used > self.idle_sec:
                 with self.lock:
-                    if self.model is not None and time.time() - self.last_used > self.idle_sec:
-                        self.model = None
-                        gc.collect()
-                        log.info("Model dilepas dari memori (tidak dipakai %d menit)", self.idle_sec // 60)
+                    if time.time() - self.last_used > self.idle_sec:
+                        log.info("Tidak dipakai %d menit: proses dimulai ulang untuk melepas RAM", self.idle_sec // 60)
+                        os._exit(0)
 
 
 def _decode(data: bytes, cv2, np):
@@ -163,6 +168,22 @@ def _decode(data: bytes, cv2, np):
 
 
 ENGINE: Engine | None = None
+LAST_ERROR = ""
+
+
+def _fatal(msg: str):
+    """Catat penyebab ASLI kegagalan, lalu mulai ulang proses beberapa detik kemudian (PaddleX tidak bisa
+    diinisialisasi dua kali dalam satu proses — percobaan ulang di proses yang sama selalu gagal)."""
+    global LAST_ERROR
+    LAST_ERROR = msg[:500]
+    log.error("PENYEBAB: %s", LAST_ERROR)
+    try:
+        (BASE_DIR / "data" / "paddleocr").mkdir(parents=True, exist_ok=True)
+        (BASE_DIR / "data" / "paddleocr" / "last_error.txt").write_text(
+            time.strftime("%Y-%m-%d %H:%M:%S ") + LAST_ERROR + "\n")
+    except OSError:
+        pass
+    threading.Timer(3.0, lambda: os._exit(3)).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -188,7 +209,9 @@ class Handler(BaseHTTPRequestHandler):
                 with ENGINE.lock:
                     ENGINE.load()
             except Exception as e:  # noqa: BLE001
-                return self._json(500, {"error": f"Model gagal dimuat: {type(e).__name__}: {e}"[:400]})
+                if not LAST_ERROR:
+                    _fatal(f"{type(e).__name__}: {e}")
+                return self._json(500, {"error": f"Model gagal dimuat: {LAST_ERROR}"[:500]})
             return self._json(200, {"ok": True, "model": ENGINE.name})
         self._json(404, {"error": "not found"})
 
@@ -204,7 +227,9 @@ class Handler(BaseHTTPRequestHandler):
                 ENGINE.load()
         except Exception as e:  # noqa: BLE001
             log.exception("Model gagal dimuat")
-            return self._json(503, {"error": f"model OCR belum bisa dimuat ({type(e).__name__})"})
+            if not LAST_ERROR:
+                _fatal(f"{type(e).__name__}: {e}")
+            return self._json(503, {"error": f"model OCR belum bisa dimuat: {LAST_ERROR}"[:500]})
         try:
             res = ENGINE.recognize(data)
         except Exception as e:  # noqa: BLE001

@@ -302,15 +302,24 @@ EOF
         echo "== Uji coba OCR PaddleOCR (PP-OCRv6, gratis, berjalan di VPS ini) =="
         echo "Bot TETAP memakai Tesseract sampai Anda memilih mesin lain (sudo financebot ocr-mesin ...)."
         echo "1/3 Menyiapkan lingkungan Python terpisah + library (±550 MB, 2–4 menit)…"
+        # OpenCV yang dibawa PaddleOCR butuh libGL & glib (tidak ada di Ubuntu server minimal)
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 >/dev/null 2>&1 \
+          || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 >/dev/null 2>&1; } \
+          || echo "    [!] libgl1/libglib2.0-0 gagal dipasang (apt). Lanjut, tapi impor OpenCV mungkin gagal."
         [[ -x "$APP_DIR/.venv-ocr/bin/python" ]] || python3 -m venv "$APP_DIR/.venv-ocr" || { echo "[GAGAL] python3 -m venv"; exit 1; }
         "$APP_DIR/.venv-ocr/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
         echo "    (daftar paket yang diunduh tampil di bawah; ini wajar dan bisa 5–10 menit)"
         "$APP_DIR/.venv-ocr/bin/pip" install --progress-bar off -r "$APP_DIR/requirements-ocr.txt" 2>&1 \
           | grep --line-buffered -E "^(Collecting|Downloading|Installing|Successfully|ERROR)" | sed -u 's/^/    /'
         [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "[GAGAL] pip install. Periksa koneksi/disk lalu ulangi."; exit 1; }
+        echo "    Menguji impor PaddleOCR…"
+        if ! imp_err="$(cd "$APP_DIR" && PADDLE_PDX_EAGER_INIT=False HOME=/tmp "$APP_DIR/.venv-ocr/bin/python" -c "import cv2, onnxruntime, paddleocr" 2>&1)"; then
+          echo "[GAGAL] Impor PaddleOCR gagal. Penyebab:"; echo "$imp_err" | tail -5; exit 1
+        fi
         set_env "$main" OCR_PADDLE 1
         grep -qE '^OCR_PADDLE_MODEL=' "$main" || set_env "$main" OCR_PADDLE_MODEL small
         mkdir -p "$APP_DIR/data/paddleocr" && chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/paddleocr"
+        rm -f "$APP_DIR/data/paddleocr/last_error.txt"
         systemctl daemon-reload
         systemctl enable -q financebot-ocr && systemctl restart financebot-ocr
         for _ in $(seq 1 30); do curl -sf --max-time 2 "$ocr_url/healthz" >/dev/null && break; sleep 1; done
@@ -342,6 +351,7 @@ EOF
         systemctl --no-pager status financebot-ocr | head -n 5
         curl -s --max-time 3 "$ocr_url/healthz" || echo "(layanan tidak menjawab)"; echo
         echo "Mesin OCR bot: $(get_env "$main" OCR_ENGINE | grep . || echo tesseract)"
+        [[ -f "$APP_DIR/data/paddleocr/last_error.txt" ]] && echo "Error terakhir: $(cat "$APP_DIR/data/paddleocr/last_error.txt")"
         journalctl -u financebot-ocr -n 15 --no-pager
         ;;
       *) echo "Pakai: sudo financebot ocr-paddle [on|off|status|model tiny|small|medium]"; exit 1 ;;

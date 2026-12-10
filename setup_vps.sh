@@ -439,13 +439,15 @@ User=$APP_USER
 Group=$APP_USER
 WorkingDirectory=$APP_DIR
 ExecStart=$APP_DIR/.venv-ocr/bin/python -m bot.ocrsvc
-Restart=on-failure
-RestartSec=15
+Restart=always
+RestartSec=10
 Environment=PYTHONUNBUFFERED=1
 Environment=PADDLE_PDX_CACHE_HOME=$APP_DIR/data/paddleocr
 Environment=HF_HOME=$APP_DIR/data/paddleocr/hf
 Environment=HOME=$APP_DIR/data/paddleocr
 Environment=PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+Environment=PADDLE_PDX_EAGER_INIT=False
+Environment=MPLCONFIGDIR=$APP_DIR/data/paddleocr/mpl
 Environment=OMP_NUM_THREADS=2
 MemoryMax=1500M
 Nice=5

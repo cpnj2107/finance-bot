@@ -76,14 +76,13 @@ def cases_from_folder(folder: Path, limit: int) -> list[Case]:
 
 
 def run_engine(data: bytes, name: str, engine: str):
-    from .ocr import extract_text
+    """Jalankan satu mesin TANPA cadangan otomatis (PaddleOCR gagal = gagal, bukan diam-diam Tesseract)."""
+    from .ocr import ocr_image, ocr_paddle
     from .receipt_parser import parse_ocr
 
     t0 = time.time()
-    res = extract_text(data, name, engine=engine)
-    dt = time.time() - t0
-    used = "paddle" if res.method.startswith("paddle") else "tesseract"
-    return parse_ocr(res), dt, used
+    res = ocr_paddle(data) if engine == "paddle" else ocr_image(data)
+    return parse_ocr(res), time.time() - t0, engine
 
 
 def _fmt_amt(v):
@@ -107,6 +106,13 @@ def main(argv=None) -> int:
     if not ocrsvc.available():
         print("⚠️  Layanan PaddleOCR belum aktif — hanya Tesseract yang diuji. Aktifkan: sudo financebot ocr-paddle\n")
         engines = ["tesseract"]
+    else:
+        try:   # pastikan model benar-benar bisa dimuat sebelum menguji
+            ocrsvc.recognize(cases[0].path.read_bytes(), timeout=900)
+        except (ocrsvc.OcrUnavailable, ocrsvc.OcrError) as e:
+            print(f"⚠️  PaddleOCR GAGAL memuat model: {e}\n    Hanya Tesseract yang diuji. Lihat penyebabnya: "
+                  "journalctl -u financebot-ocr -n 80 --no-pager\n")
+            engines = ["tesseract"]
     scores = {e: Score() for e in engines}
     head = f"{'Struk':24s} {'Kunci':>12s} {'':10s}" + "".join(f" | {e:^30s}" for e in engines)
     print(head)
@@ -122,8 +128,6 @@ def main(argv=None) -> int:
                 sc.errors += 1
                 cells.append(f"GAGAL {type(ex).__name__}"[:30])
                 continue
-            if e == "paddle" and used != "paddle":
-                sc.errors += 1
             sc.n += 1
             sc.secs.append(dt)
             amt_ok = c.amount is not None and r.amount is not None and abs(r.amount - c.amount) < 1
@@ -147,7 +151,9 @@ def main(argv=None) -> int:
         pd = f"{sc.date_ok}/{sc.date_n} ({sc.date_ok / sc.date_n * 100:.0f}%)" if sc.date_n else "-"
         err = f" · gagal/beralih {sc.errors}" if sc.errors else ""
         print(f"  {e:10s} nominal benar {pa:14s} tanggal benar {pd:14s} rata-rata {avg:4.1f} dtk/foto{err}")
-    if len(engines) == 2 and scores["tesseract"].amount_n:
+    if len(engines) == 2 and scores["paddle"].errors >= max(1, len(cases) // 2):
+        print("\n→ PaddleOCR sering gagal; perbandingan belum sah. Periksa: journalctl -u financebot-ocr -n 80 --no-pager")
+    elif len(engines) == 2 and scores["tesseract"].amount_n:
         t, p = scores["tesseract"], scores["paddle"]
         if p.amount_ok > t.amount_ok:
             print("\n→ PaddleOCR lebih akurat untuk nominal. Jadikan bawaan: sudo financebot ocr-mesin gabungan")

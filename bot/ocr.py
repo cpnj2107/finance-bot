@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import io
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -55,7 +56,11 @@ class OCRResult:
 
 
 log = logging.getLogger(__name__)
-LOW_RES_SIDE = 600   # sisi terpendek < 600 px = foto kecil (screenshot diperkecil, foto dari jauh)
+LOW_RES_SIDE = 600
+# Tesseract memakai OpenMP: di VPS kecil, beberapa proses yang masing-masing memakai semua core justru saling
+# memperlambat. Satu thread per proses + beberapa proses paralel jauh lebih cepat.
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+OCR_WORKERS = max(1, min(3, os.cpu_count() or 2))   # sisi terpendek < 600 px = foto kecil (screenshot diperkecil, foto dari jauh)
 
 
 def _load(data: bytes) -> np.ndarray:
@@ -171,6 +176,19 @@ def _lowres_variants(bgr: np.ndarray) -> list[tuple[str, np.ndarray]]:
             ("3x+tajam", three)]
 
 
+def _agreed(results: list[tuple[str, float, str]]) -> bool:
+    from .receipt_parser import parse_receipt
+
+    amounts: dict[float, int] = {}
+    has_date = False
+    for text, _conf, _m in results:
+        r = parse_receipt(text)
+        if r.amount:
+            amounts[round(r.amount, 2)] = amounts.get(round(r.amount, 2), 0) + 1
+        has_date = has_date or r.date is not None
+    return has_date and any(n >= 2 for n in amounts.values())
+
+
 def ocr_image(data: bytes) -> OCRResult:
     bgr = _load(data)
     h, w = bgr.shape[:2]
@@ -187,16 +205,16 @@ def ocr_image(data: bytes) -> OCRResult:
             return None
         return text, conf, f"{name}/psm{psm}"
 
-    if low:
-        # foto kecil: baca dengan semua varian (paralel), hasil akhirnya divoting
-        with ThreadPoolExecutor(max_workers=3) as ex:
+    # psm 4 (kolom) dulu untuk semua varian, baru psm 6
+    jobs.sort(key=lambda j: j[2] != 4)
+    with ThreadPoolExecutor(max_workers=OCR_WORKERS) as ex:
+        if low:
+            # foto kecil: baca dengan semua varian (paralel), hasil akhirnya divoting
             results = [r for r in ex.map(run, jobs) if r]
-    else:
-        for job in jobs:
-            r = run(job)
-            if r:
-                results.append(r)
-                if r[1] + min(len(r[0]), 400) / 40 > 92:   # sudah sangat bagus, hemat waktu
+        else:
+            for i in range(0, len(jobs), OCR_WORKERS):
+                results += [r for r in ex.map(run, jobs[i:i + OCR_WORKERS]) if r]
+                if _agreed(results):     # dua hasil baca sepakat soal nominal + tanggal ada -> cukup
                     break
     best = max(results, key=lambda r: r[1] + min(len(r[0]), 400) / 40, default=("", 0.0, ""))
     return OCRResult(text=best[0], confidence=best[1], image_hash=perceptual_hash(data), method=best[2],
