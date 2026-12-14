@@ -292,3 +292,29 @@ def test_bca_mutation_sender():
     assert r.sender == "Budi Santoso"
     r = parse_receipt("BCA\nBI-FAST CR TRANSFER DR 014 BUDI SANTOSO\nRp 750.000,00\n09/12/2026")
     assert r.sender == "Budi Santoso"
+
+
+@pytest.mark.parametrize("text,typ,amount,note", [
+    ("Belanja daging ayam 54k", "expense", 54000, "Belanja daging ayam"),
+    ("Belanja daging ayam 54rb", "expense", 54000, "Belanja daging ayam"),
+    ("Pengeluaran parkir 5rb", "expense", 5000, "Pengeluaran parkir"),
+    ("Biaya admin 6500", "expense", 6500, "Biaya admin"),
+    ("Pemasukan jualan 150rb", "income", 150000, "Pemasukan jualan"),
+])
+def test_keyword_start_is_transaction_not_header(tmp_path, text, typ, amount, note):
+    """Kalimat yang diawali kata judul (Belanja/Pengeluaran/...) tapi punya nominal = transaksi."""
+    from bot.db import DB
+    from bot.text_parser import parse_message
+    db = DB(tmp_path / "f.db")
+    db.ensure_user(1, "A", 1)
+    out = parse_message(db, 1, text)
+    assert len(out) == 1 and out[0].amount == amount and out[0].type == typ and out[0].note == note
+
+
+def test_section_headers_still_work(tmp_path):
+    from bot.db import DB
+    from bot.text_parser import parse_message
+    db = DB(tmp_path / "f.db")
+    db.ensure_user(1, "A", 1)
+    out = parse_message(db, 1, "Belanja bulan ini:\n- ayam 20rb\n- sayur 10rb\nPemasukan :\n- jual kue 50rb")
+    assert [(p.amount, p.type) for p in out] == [(20000, "expense"), (10000, "expense"), (50000, "income")]

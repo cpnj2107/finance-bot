@@ -50,8 +50,10 @@ def _clean(s: str) -> str:
 
 # penanda daftar di awal baris: "- [x] ", "✅ ", "• ", "1. ", "10) ", "☑️ "
 LIST_MARKER = re.compile(r"^\s*(?:[-*•◦▪‣·–—]\s+)?(?:\[[ xX✓✔]?\]\s*)?(?:[✅✔✓☑☐☒❌✖]\ufe0f?\s*)?(?:\d{1,3}[.)]\s+)?")
+# Judul bagian daftar ("Pengeluaran :", "Belanja bulan ini:") — beberapa kata TANPA angka. Baris yang punya
+# nominal ("Belanja daging ayam 54rb") selalu transaksi, bukan judul.
 SECTION_RE = re.compile(r"^\s*(pemasukan|pendapatan|income|masuk|terima|pengeluaran|expense|keluar|belanja|biaya)"
-                        r"(?:\s+[\w ]{0,30})?\s*:?\s*$", re.I)
+                        r"(?:\s+[^\W\d]+){0,4}\s*:?\s*$", re.I)
 
 
 def parse_line(db: DB, user_id: int, line: str, default_type: str | None = None) -> ParsedTx | None:
@@ -126,7 +128,7 @@ def parse_message(db: DB, user_id: int, text: str) -> list[ParsedTx]:
     section = None   # judul "Pengeluaran :" / "Pemasukan :" berlaku untuk baris-baris di bawahnya
     for line in re.split(r"[\n;]+", text):
         m = SECTION_RE.match(LIST_MARKER.sub("", line, count=1))
-        if m:
+        if m and parse_amount(line)[0] is None:
             word = m.group(1).lower()
             section = "income" if word in ("pemasukan", "pendapatan", "income", "masuk", "terima") else "expense"
             continue
