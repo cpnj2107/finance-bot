@@ -160,6 +160,9 @@ function renderHero(p) {
       side += heroItem(cur ? `Dibanding ${p.day} hari pertama bulan lalu` : "Dibanding bulan lalu",
         `${up ? "naik" : "turun"} ${Math.abs(Math.round(p.prev_pct))}%`, `bulan lalu ${fmtRp(p.prev_same)}`, up ? "warn" : "ok");
     }
+    const avg = p.day ? p.spent / p.day : 0;
+    side += heroItem("Rata-rata per hari", fmtRp(avg), cur ? `dari ${p.day} hari pertama` : `selama ${p.days} hari`);
+    if (cur && p.day < p.days) side += heroItem("Perkiraan akhir bulan", fmtRp(avg * p.days), "kalau lajunya tetap seperti ini");
     $("#hPace").hidden = true;
   }
   $("#hSide").innerHTML = side;
@@ -298,6 +301,7 @@ function renderBudgets(s) {
   const list = s.budgets.filter(b => !b.is_total), p = s.pace;
   const mark = p && p.is_current ? p.day / p.days : null;
   $("#budHint").textContent = mark !== null ? `${s.budget_month}. Garis tipis = laju ideal hari ini (${Math.round(mark * 100)}%)` : s.budget_month;
+  $("#v-home").classList.toggle("no-budget", !list.length);
   if (!list.length) {
     $("#budgets").innerHTML = `<div class="empty">Belum ada budget per kategori.<br><br><button class="btn" data-go="more">Atur budget</button></div>`; return; }
   $("#budgets").innerHTML = list.map(b => {

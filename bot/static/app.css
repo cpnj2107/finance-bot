@@ -141,6 +141,22 @@ select,input[type=date],input[type=search]{color:var(--ink);background:var(--sur
 .cols>*{flex:1 1 320px;min-width:0}
 .cols>.wide{flex:1.35 1 420px}
 .cols.even>*{flex:1 1 320px}
+.cols>.soft{align-self:flex-start}
+#v-home.no-budget .c-bud{display:none}
+/* layar lebar (PC/monitor besar): isi melebar dan disusun 3 kolom supaya tidak ada ruang kosong */
+@media (min-width:1600px){
+  .wrap{max-width:2200px;margin:0;padding:32px 48px 56px 24px}
+  #v-home{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:20px;align-items:start}
+  #v-home>*{grid-column:1/-1}
+  #v-home>.cols{display:contents}
+  #v-home>.cols>.card{grid-column:auto;margin-bottom:20px}
+  #v-home .c-cats{order:1} #v-home .c-bud{order:2} #v-home .c-ins{order:3}
+  #v-home .c-trend{order:4} #v-home .c-top{order:5} #v-home .c-due{order:6}
+  #v-home.no-budget .c-cats{grid-column:span 2}
+  #v-home>details.analysis{order:7} #v-home>footer{order:8}
+  #v-home>.home-head,#v-home>.banner,#v-home>.print-only{order:-3} #v-home>.hero{order:-2} #v-home>.stats{order:-1}
+  details.analysis>.cols>*{flex:1 1 400px}
+}
 .list{display:flex;flex-direction:column;gap:16px}
 
 /* ---------------------------------------------------------------- Beranda: kepala */
