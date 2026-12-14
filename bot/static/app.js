@@ -319,7 +319,7 @@ const Tx = {
     if (!this.rows.length) { $("#txList").innerHTML = `<div class="empty">Tidak ada transaksi.<br><button class="btn" data-go="add">Catat transaksi</button></div>`; $("#moreBtn").hidden = true; return; }
     const groups = [];
     this.rows.forEach(t => { const g = groups[groups.length - 1]; if (g && g.date === t.date) g.items.push(t); else groups.push({ date: t.date, items: [t] }); });
-    const src = { ocr: "dari struk", import: "dari Gmail", recurring: "rutin", debt: "hutang" };
+    const src = { ocr: "dari struk", email: "dari Gmail", import: "impor", web: "dari web", recurring: "rutin", debt: "hutang" };
     const today = todayISO();
     $("#txList").innerHTML = groups.map(g => {
       const net = g.items.reduce((a, t) => a + (t.type === "income" ? t.amount : t.type === "expense" ? -t.amount : 0), 0);
@@ -339,10 +339,10 @@ const Tx = {
     $("#editTitle").textContent = `Ubah transaksi #${t.id}`;
     txForm($("#editForm"), t, { mode: "edit", receiptId: t.has_receipt ? t.id : null,
       onSubmit: async p => { const res = await api("/api/tx/" + id, { method: "PUT", body: p });
-        $("#editDlg").close(); savedToast(res, "Diperbarui"); App.touch(); this.load(true); },
+        $("#editDlg").close(); savedToast(res, "Diperbarui"); App.touch(); this.load(true); if (App.view === "home") Dash.load(); },
       onDelete: async () => {
         if (!confirm(`Hapus transaksi ini?\n${t.note} · ${fmtRp(t.amount)}\n\nTindakan ini tidak bisa dibatalkan.`)) return;
-        try { await api("/api/tx/" + id, { method: "DELETE" }); $("#editDlg").close(); toast("🗑 Transaksi dihapus", "ok"); App.touch(); this.load(true); }
+        try { await api("/api/tx/" + id, { method: "DELETE" }); $("#editDlg").close(); toast("🗑 Transaksi dihapus", "ok"); App.touch(); this.load(true); if (App.view === "home") Dash.load(); }
         catch (e) { toast("❌ " + esc(e.message), "err"); } } });
     if (t.items && t.items.length) {
       const det = document.createElement("details"); det.className = "items";

@@ -77,6 +77,7 @@ async function loadAll(anim = "anim") {
     state.summary = s;
     banner(window.Chart ? "" : "Grafik tidak bisa dimuat (file chart.umd.min.js tidak ditemukan). Angka dan tabel tetap tampil.");
     render(s);
+    Recent.load();
     home.classList.remove("anim", "anim-l", "anim-r"); void home.offsetWidth; home.classList.add(anim);
   } catch (e) {
     if (e.status !== 401 && my === loadSeq) banner("Gagal memuat data: " + esc(e.message) + ". Periksa koneksi internet Anda.");
@@ -430,3 +431,66 @@ document.querySelectorAll("[data-toggle]").forEach(b => b.addEventListener("clic
   b.textContent = on ? "Sembunyikan tabel" : "Lihat tabel"; }));
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => state.summary && render(state.summary));
 window.Dash = { load: () => loadAll(), state, qs, showReceipt, rerender: () => state.summary && render(state.summary) };
+
+
+// ------------------------------------------------------------------ transaksi terakhir (urut waktu dicatat)
+const SRC_LBL = { manual: "Telegram", web: "Web", ocr: "Struk", email: "Gmail", import: "Impor", recurring: "Rutin", debt: "Hutang", goal: "Tabungan" };
+const SEEN_KEY = "fb_last_seen_tx";
+const Recent = {
+  type: "", rows: [], more: false, seen: null, busy: false,
+  init() {
+    try { this.seen = parseInt(localStorage.getItem(SEEN_KEY) || "0", 10) || 0; } catch (e) { this.seen = 0; }
+    $("#rcSeg").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
+      $$("#rcSeg button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); this.type = b.dataset.t; this.load(); });
+    $("#rcMore").addEventListener("click", () => this.load(true));
+    $("#rcBody").addEventListener("click", e => { const r = e.target.closest(".rc-row[data-id]"); if (r && typeof Tx !== "undefined") Tx.edit(r.dataset.id); });
+  },
+  async load(append = false) {
+    if (this.busy && append) return;
+    this.busy = true;
+    try {
+      const off = append ? this.rows.length : 0, lim = append ? 10 : 7;
+      const r = await api(`/api/recent?limit=${lim}&offset=${off}&type=${this.type}`);
+      this.rows = append ? this.rows.concat(r.rows) : r.rows; this.more = r.has_more; this.render();
+      if (!append && !this.type && r.rows.length) {
+        try { localStorage.setItem(SEEN_KEY, String(Math.max(...r.rows.map(t => t.id)))); } catch (e) { /* abaikan */ }
+      }
+    } catch (e) { if (e.status !== 401) $("#rcBody").innerHTML = `<div class="empty">Gagal memuat transaksi terakhir</div>`; }
+    finally { this.busy = false; }
+  },
+  dayLabel(iso) {
+    const d = new Date(iso + "T00:00:00"), t = new Date(); t.setHours(0, 0, 0, 0);
+    const diff = Math.round((t - d) / 864e5);
+    const base = d.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "short", ...(d.getFullYear() !== t.getFullYear() ? { year: "numeric" } : {}) });
+    return diff === 0 ? "Hari ini, " + base : diff === 1 ? "Kemarin, " + base : base[0].toUpperCase() + base.slice(1);
+  },
+  render() {
+    if (!this.rows.length) {
+      $("#rcBody").innerHTML = `<div class="empty">${this.type ? "Belum ada transaksi jenis ini" : "Belum ada transaksi. Catat lewat Telegram atau tombol Catat."}</div>`;
+      $("#rcMore").hidden = true; $("#rcNote").textContent = ""; return;
+    }
+    let html = "", lastDay = "", anyNew = false;
+    for (const t of this.rows) {
+      const ca = t.created_at || (t.date + "T00:00"), day = ca.slice(0, 10), time = t.created_at ? ca.slice(11, 16).replace(":", ".") : "";
+      if (day !== lastDay) { html += `<div class="rc-day">${this.dayLabel(day)}</div>`; lastDay = day; }
+      const isNew = this.seen > 0 && t.id > this.seen; anyNew = anyNew || isNew;
+      const cat = t.type === "transfer" ? "Pindah dana" : (t.category || "-");
+      const acc = t.type === "transfer" ? `${t.account || "-"} ke ${t.to_account || "-"}` : (t.account || "-");
+      const src = SRC_LBL[t.source] || t.source || "";
+      const who = t.by ? t.by.split(" ")[0] : "";
+      const extra = [t.n_items ? `${t.n_items} barang` : "", t.date !== day ? "tgl " + fmtDate(t.date) : ""].filter(Boolean).join(", ");
+      const sign = t.type === "income" ? "+" : t.type === "expense" ? "−" : "";
+      html += `<button class="rc-row" data-id="${t.id}">
+        <span class="rc-t">${time}</span>
+        <span class="rc-n"><i class="dot${isNew ? "" : " off"}" ${isNew ? 'title="Baru"' : 'aria-hidden="true"'}></i><span><b>${esc(t.note || t.merchant || "-")}</b>${extra ? ` <small>${esc(extra)}</small>` : ""}
+          <span class="rc-sub">${esc([time, cat, acc, src, who].filter(x => x && x !== "-").join(", "))}</span></span></span>
+        <span class="rc-c">${esc(cat)}</span><span class="rc-a">${esc(acc)}</span>
+        <span class="rc-s">${src ? `<span class="pill">${esc(src)}</span>` : ""}${who ? `<small>${esc(who)}</small>` : ""}</span>
+        <span class="rc-m num amt-${t.type}">${sign}${fmtRp(t.amount)}</span></button>`;
+    }
+    $("#rcBody").innerHTML = html;
+    $("#rcMore").hidden = !this.more;
+    $("#rcNote").textContent = anyNew ? "Titik oranye = dicatat sejak kamu terakhir membuka dashboard" : "";
+  },
+};
+Recent.init();

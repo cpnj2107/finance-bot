@@ -291,6 +291,27 @@ def transactions(db: DB, uid: int, q: dict) -> dict:
             "sum_income": sum(t["amount"] for t in allrows if t["type"] == "income")}
 
 
+def recent(db: DB, uid: int, q: dict) -> dict:
+    """Transaksi terakhir dicatat untuk Beranda: jam catat (WIB), sumber, jumlah barang struk."""
+    from datetime import datetime, timezone
+    from .utils import TZ
+    limit = max(1, min(50, int(q.get("limit", 8) or 8)))
+    offset = max(0, int(q.get("offset", 0) or 0))
+    type_ = q.get("type") if q.get("type") in ("expense", "income", "transfer") else None
+    rows = db.recent_tx(uid, limit + 1, offset, type_)
+    out = []
+    for t in rows[:limit]:
+        d = webapi.tx_json(t)
+        try:
+            ca = datetime.fromisoformat(t["created_at"]).replace(tzinfo=timezone.utc).astimezone(TZ)
+            d["created_at"] = ca.strftime("%Y-%m-%dT%H:%M")
+        except (TypeError, ValueError):
+            d["created_at"] = None
+        d["n_items"] = t["n_items"]
+        out.append(d)
+    return {"rows": out, "has_more": len(rows) > limit}
+
+
 def meta(db: DB, uid: int) -> dict:
     u = db.user(uid)
     d_acc = db.default_account(uid)
@@ -526,6 +547,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(summary(db, uid, q))
             if path == "/api/tx":
                 return self._json(transactions(db, uid, q))
+            if path == "/api/recent":
+                return self._json(recent(db, uid, q))
             if path == "/receipt":
                 return self._receipt(uid, q)
             if path == "/laporan.pdf":

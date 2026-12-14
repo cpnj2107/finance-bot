@@ -581,6 +581,24 @@ class DB:
             sql += " LIMIT ? OFFSET ?"; p += [limit, offset]
         return self.q(sql, p)
 
+    def recent_tx(self, user_id: int, limit: int = 8, offset: int = 0, type_: str | None = None):
+        """Transaksi yang paling baru DICATAT (urut id), bukan urut tanggal transaksi."""
+        sql = """SELECT t.*, c.name cat_name, c.icon cat_icon, a.name acc_name, b.name to_acc_name,
+                        CASE WHEN t.entered_by IS NOT NULL AND t.entered_by != t.user_id THEN ub.name END by_name,
+                        (SELECT COUNT(*) FROM tx_items i WHERE i.tx_id=t.id) n_items
+                 FROM transactions t
+                 LEFT JOIN categories c ON c.id=t.category_id
+                 LEFT JOIN accounts a ON a.id=t.account_id
+                 LEFT JOIN accounts b ON b.id=t.to_account_id
+                 LEFT JOIN users ub ON ub.id=t.entered_by
+                 WHERE t.user_id=?"""
+        p: list = [user_id]
+        if type_:
+            sql += " AND t.type=?"; p.append(type_)
+        sql += " ORDER BY t.id DESC LIMIT ? OFFSET ?"
+        p += [limit, offset]
+        return self.q(sql, p)
+
     def find_duplicate(self, user_id: int, amount: float, d: date, image_hash: str | None = None,
                        ref_no: str | None = None):
         if image_hash:

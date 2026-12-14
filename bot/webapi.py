@@ -125,7 +125,7 @@ def create_tx(db: DB, uid: int, data: dict) -> dict:
     d = _date(data.get("date"))
     note = _text(data.get("note"))
     acc_id, created = _resolve_account(db, uid, data)
-    extra: dict = {}
+    extra: dict = {"source": "web"}
     if type_ == "transfer":
         to_id = _own_account(db, uid, data.get("to_account_id"))
         if to_id == acc_id:
@@ -236,7 +236,7 @@ def quick(db: DB, uid: int, data: dict) -> dict:
     saved = []
     for p in parsed:
         tx_id = db.add_tx(uid, p.type, p.amount, category_id=p.category_id, account_id=p.account_id,
-                          to_account_id=p.to_account_id, date_=p.date,
+                          to_account_id=p.to_account_id, date_=p.date, source="web",
                           note=p.note + (" " + " ".join(f"#{t}" for t in p.tags) if p.tags else ""))
         saved.append(tx_json(db.get_tx(tx_id, uid)))
     return {"saved": saved}

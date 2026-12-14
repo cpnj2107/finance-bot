@@ -150,6 +150,23 @@
       </div>
 
       <div class="cols">
+        <section class="card c-recent" id="recentCard" aria-label="Transaksi terakhir">
+          <div class="card-head rc-head">
+            <div><h2>Transaksi terakhir</h2><p class="hint">Yang paling baru dicatat. Klik untuk mengubah.</p></div>
+            <div class="rc-tools">
+              <div class="seg seg-sm" role="group" aria-label="Saring jenis" id="rcSeg">
+                <button data-t="" aria-pressed="true">Semua</button><button data-t="expense">Keluar</button><button data-t="income">Masuk</button><button data-t="transfer">Pindah dana</button>
+              </div>
+              <a class="toggle" href="#tx">Semua transaksi</a>
+            </div>
+          </div>
+          <div class="rc-row rc-th" aria-hidden="true"><span class="rc-t">Jam</span><span class="rc-n">Keterangan</span><span class="rc-c">Kategori</span><span class="rc-a">Dompet</span><span class="rc-s">Dicatat lewat</span><span class="rc-m">Jumlah</span></div>
+          <div id="rcBody"></div>
+          <div class="rc-foot"><span id="rcNote"></span><button class="btn" id="rcMore" hidden>Tampilkan 10 lagi</button></div>
+        </section>
+      </div>
+
+      <div class="cols">
         <section class="card wide c-trend">
           <div class="card-head"><div><h2>Masuk dan keluar, 12 bulan</h2><p class="hint" id="trendNote"></p></div>
             <button class="toggle" data-toggle="trendTable">Lihat tabel</button></div>
