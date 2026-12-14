@@ -146,7 +146,7 @@ DEFAULT_CATEGORIES = [
      "saos,saus,sambal,mayones,keju,cheese,yogurt,yakult,ultra milk,indomie,mie sedaap,mi instan,mie instan,"
      "biskuit,wafer,coklat,chocolate,permen,kacang,keripik,chitato,potato,oreo,pocari,le minerale,teh botol,"
      "coca cola,sprite,fanta,nescafe,good day,kapal api,la fonte,pasta,spaghetti,sosis,nugget,bango,sirup,"
-     "marjan,frisian flag,dancow,bear brand,susu,cimory,sari roti,tango,beng beng,silverqueen,qtela,sup,sop"),
+     "marjan,frisian flag,dancow,bear brand,susu,cimory,sari roti,tango,beng beng,silverqueen,qtela,sup,sop,service charge,biaya layanan restoran"),
     ("Belanja Harian", "expense", "🛒",
      "belanja,indomaret,alfamart,alfamidi,superindo,hypermart,giant,transmart,lotte,carrefour,hero,sayur,"
      "beras,minyak,telur,gula,deterjen,detergen,rinso,so klin,soklin,attack,daia,downy,molto,pewangi,sunlight,mama lemon,sabun cuci,super pell,wipol,porstex,baygon,hit,stella,kantong plastik,plastic bag,plastic shop,tisu,tissue,paseo,galon,aqua,gas,lpg,pasar,"
@@ -156,18 +156,29 @@ DEFAULT_CATEGORIES = [
      "sensodyne,ciptadent,lux,lifebuoy,dettol,giv,nuvo,shinzui,biore,gillette,gillet,cukur,foamy,"
      "sunsilk,pantene,clear,dove,emeron,head shoulders,deodoran,rexona,ponds,garnier,wardah,citra,vaseline,"
      "nivea,marina,skincare,kosmetik,lipstik,parfum,gatsby,conditioner,handbody,hand body,lotion,kapas,"
-     "cotton bud,pembalut,softex,charm,laurier,salon,barbershop"),
+     "cotton bud,pembalut,softex,charm,laurier,salon,barbershop,perawatan wajah,perawatan rambut,perawatan kulit,perawatan kuku,facial,creambath,cat rambut"),
     ("Transportasi", "expense", "🚗",
      "bensin,pertamax,pertalite,solar,spbu,pertamina,shell,bp akr,vivo,parkir,tol,e-toll,etoll,gojek,goride,"
      "gocar,grab,grabbike,grabcar,maxim,ojek,ojol,taksi,taxi,bluebird,krl,commuter,mrt,lrt,transjakarta,"
-     "busway,kereta,kai,tiket kereta,bus,angkot,service motor,servis motor,ganti oli,oli,bengkel,ban"),
+     "busway,kereta,kai,tiket kereta,bus,angkot"),
     ("Tagihan & Utilitas", "expense", "💡",
      "listrik,pln,token,air,pdam,internet,wifi,indihome,biznet,first media,myrepublic,iconnet,pulsa,paket data,"
      "kuota,telkomsel,xl,indosat,im3,tri,smartfren,axis,bpjs,iuran,tagihan,cicilan,kredit,angsuran,ipl,"
      "netflix,spotify,youtube premium,disney,vidio,langganan,subscription,asuransi,premi"),
     ("Rumah", "expense", "🏠",
      "sewa,kontrakan,kos,kost,kosan,renovasi,perabot,furniture,ikea,informa,ace hardware,mr diy,tukang,"
-     "listrik rumah,cat,semen,laundry,cuci"),
+     "listrik rumah,cat,semen,laundry,cuci,perbaikan rumah,perawatan rumah,servis rumah,service rumah"),
+    ("Maintenance", "expense", "🔧",
+     # umum
+     "maintenance,maintenence,pemeliharaan,perawatan,perbaikan,reparasi,servis,service,sparepart,spare part,"
+     "suku cadang,onderdil,"
+     # kendaraan
+     "service motor,servis motor,service mobil,servis mobil,bengkel,ganti oli,oli,tune up,spooring,balancing,"
+     "ban,ganti ban,tambal ban,aki,ganti aki,kampas rem,minyak rem,busi,rantai motor,gear set,filter udara,"
+     "radiator,shockbreaker,kaki kaki,ketok magic,body repair,poles mobil,"
+     # elektronik & peralatan
+     "servis ac,service ac,cuci ac,isi freon,freon,servis kulkas,servis mesin cuci,servis tv,servis laptop,"
+     "service laptop,servis hp,service hp,ganti lcd,ganti baterai"),
     ("Kesehatan", "expense", "💊",
      "obat,apotek,apotik,kimia farma,k24,century,guardian,dokter,klinik,rumah sakit,rs,puskesmas,vitamin,"
      "halodoc,alodokter,periksa,lab,gigi,kacamata,optik,betadine,hansaplast,minyak kayu putih,tolak angin,antangin,promag,paracetamol,panadol,bodrex,mixagrip"),
@@ -216,6 +227,7 @@ class DB:
             self.conn.execute("ALTER TABLE transactions ADD COLUMN entered_by INTEGER")
             self.conn.commit()
         self._migrate_v2()
+        self._migrate_v3()
         self._sync_default_keywords()
 
     def _migrate_v2(self):
@@ -238,6 +250,31 @@ class DB:
                     kws = [k for k in (r["keywords"] or "").split(",") if k and k.strip() not in moved]
                     self.conn.execute("UPDATE categories SET keywords=? WHERE id=?", (",".join(kws), r["id"]))
                 self.conn.execute("PRAGMA user_version=2")
+                self.conn.commit()
+        except sqlite3.Error:
+            pass
+
+    def _migrate_v3(self):
+        """Sekali jalan: kategori bawaan baru Maintenance (servis kendaraan, elektronik & peralatan; bukan rumah) untuk
+        pengguna lama + pindahkan kata kunci servis kendaraan dari Transportasi. Urusan rumah tetap di Rumah."""
+        try:
+            if self.conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                return
+            with self.lock:
+                owners = [r[0] for r in self.conn.execute(
+                    "SELECT DISTINCT user_id FROM categories WHERE type='expense'").fetchall()]
+                new = [(n, t, ic, kw) for n, t, ic, kw in DEFAULT_CATEGORIES if n == "Maintenance"]
+                for uid in owners:
+                    for n, t, ic, kw in new:
+                        self.conn.execute("INSERT OR IGNORE INTO categories(user_id,name,type,icon,keywords) "
+                                          "VALUES(?,?,?,?,?)", (uid, n, t, ic, kw))
+                moves = {"Transportasi": {"service motor", "servis motor", "ganti oli", "oli", "bengkel", "ban"}}
+                for cat, moved in moves.items():
+                    for r in self.conn.execute("SELECT id, keywords FROM categories WHERE name=? AND type='expense'",
+                                               (cat,)).fetchall():
+                        kws = [k for k in (r["keywords"] or "").split(",") if k and k.strip() not in moved]
+                        self.conn.execute("UPDATE categories SET keywords=? WHERE id=?", (",".join(kws), r["id"]))
+                self.conn.execute("PRAGMA user_version=3")
                 self.conn.commit()
         except sqlite3.Error:
             pass

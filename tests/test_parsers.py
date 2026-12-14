@@ -318,3 +318,38 @@ def test_section_headers_still_work(tmp_path):
     db.ensure_user(1, "A", 1)
     out = parse_message(db, 1, "Belanja bulan ini:\n- ayam 20rb\n- sayur 10rb\nPemasukan :\n- jual kue 50rb")
     assert [(p.amount, p.type) for p in out] == [(20000, "expense"), (10000, "expense"), (50000, "income")]
+
+
+@pytest.mark.parametrize("text,cat", [
+    ("service motor 150rb", "Maintenance"), ("servis mobil 1,2jt", "Maintenance"), ("service 200rb", "Maintenance"),
+    ("perawatan 100rb", "Maintenance"), ("perbaikan rumah 2jt", "Rumah"), ("renovasi dapur 5jt", "Rumah"),
+    ("ganti oli 60rb", "Maintenance"), ("servis ac 150rb", "Maintenance"), ("tukang 300rb", "Rumah"),
+    ("servis laptop 350rb", "Maintenance"), ("tambal ban 15rb", "Maintenance"),
+    ("bensin 50rb", "Transportasi"), ("sewa rumah 2jt", "Rumah"), ("perawatan wajah 200rb", "Perawatan Diri"),
+    ("cat rambut 120rb", "Perawatan Diri"), ("service charge 15rb", "Makan & Minum"),
+])
+def test_maintenance_category(tmp_path, text, cat):
+    from bot.db import DB
+    from bot.text_parser import parse_message
+    db = DB(tmp_path / "f.db")
+    db.ensure_user(1, "A", 1)
+    assert parse_message(db, 1, text)[0].category_name == cat
+
+
+def test_migration_v3_adds_maintenance(tmp_path):
+    from bot.categorizer import categorize
+    from bot.db import DB
+    path = tmp_path / "old.db"
+    d = DB(path)
+    d.ensure_user(1, "A", 1)
+    d.conn.execute("DELETE FROM categories WHERE name='Maintenance'")
+    d.conn.execute("UPDATE categories SET keywords='bensin,parkir,service motor,bengkel,oli,ban' WHERE name='Transportasi'")
+    d.conn.execute("UPDATE categories SET keywords='sewa,renovasi,tukang,cat,laundry' WHERE name='Rumah'")
+    d.conn.execute("PRAGMA user_version=2")
+    d.conn.commit()
+    d2 = DB(path)
+    assert d2.category_by_name(1, "Maintenance", "expense")
+    assert "bengkel" not in d2.category_by_name(1, "Transportasi", "expense")["keywords"].split(",")
+    assert "tukang" in d2.category_by_name(1, "Rumah", "expense")["keywords"].split(",")
+    assert categorize(d2, 1, "bengkel ganti oli", "expense")[0]["name"] == "Maintenance"
+    assert categorize(d2, 1, "bensin", "expense")[0]["name"] == "Transportasi"
