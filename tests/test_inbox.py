@@ -325,7 +325,7 @@ def test_pdf_report(tmp_path):
     with pdfplumber.open(io_bytes(pdf)) as doc:
         assert len(doc.pages) == 2
         txt = doc.pages[0].extract_text() + doc.pages[1].extract_text()
-    assert "Laporan Keuangan" in txt and "Pengeluaran per kategori" in txt and "10 pengeluaran terbesar" in txt
+    assert "Laporan keuangan" in txt and "Ke mana uangnya pergi" in txt and "Pengeluaran terbesar" in txt
 
 
 def io_bytes(b):
