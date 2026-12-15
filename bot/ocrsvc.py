@@ -1,9 +1,9 @@
-"""Layanan OCR PaddleOCR (PP-OCRv6) bersama untuk semua bot di VPS — tahap uji coba.
+"""Layanan OCR PaddleOCR (PP-OCRv6) bersama untuk semua bot di VPS.
 
 Berjalan di lingkungan Python TERPISAH (/opt/finance-bot/.venv-ocr) karena PaddleOCR membawa OpenCV versi lain
 yang bisa bentrok dengan OpenCV milik bot. Bot berbicara dengannya lewat HTTP lokal (127.0.0.1), sama seperti
-layanan suara. Model PP-OCRv6 (format ONNX, dijalankan onnxruntime di CPU) dimuat saat ada foto dan dilepas
-dari memori setelah lama tidak dipakai.
+layanan suara. Model PP-OCRv6 (format ONNX, dijalankan onnxruntime di CPU) dimuat saat layanan menyala dan tetap
+siaga di memori (OCR_IDLE_MIN=0); bila OCR_IDLE_MIN diisi, dilepas setelah sekian menit tidak dipakai.
 
     Server : /opt/finance-bot/.venv-ocr/bin/python -m bot.ocrsvc     (layanan systemd financebot-ocr)
     Klien  : ocrsvc.recognize(bytes_gambar) -> {"items": [{"text","score","poly"}], "size": [w,h], ...}

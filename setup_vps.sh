@@ -232,13 +232,24 @@ info "Memasang library Python (pertama kali bisa 2–5 menit)…"
 # OCR (PaddleOCR PP-OCRv6) di lingkungan Python TERPISAH — satu-satunya mesin OCR bot
 OCR_STAMP="$APP_DIR/data/paddleocr/.terpasang"
 ocr_sum="$(cat "$APP_DIR/requirements-ocr.txt" "$APP_DIR/bot/ocrsvc.py" 2>/dev/null | sha1sum | cut -c1-12)"
+# pustaka sistem OpenCV (juga di mode --quick: VPS lama yang belum pernah menjalankan ocr-paddle)
+if ! ldconfig -p | grep -q 'libGL.so.1' || ! ldconfig -p | grep -q 'libgthread-2.0.so.0'; then
+  apt-get install -y -qq libgl1 libglib2.0-0 >/dev/null 2>&1 \
+    || apt-get install -y -qq libgl1 libglib2.0-0t64 >/dev/null 2>&1 \
+    || warn "Pustaka sistem libgl1/libglib2.0 gagal dipasang; PaddleOCR mungkin tidak bisa dimuat"
+fi
+ocr_ok=1
 if [[ ! -x "$APP_DIR/.venv-ocr/bin/python" ]]; then
   info "Memasang PaddleOCR (sekali saja, ±550 MB, 3–6 menit)…"
   python3 -m venv "$APP_DIR/.venv-ocr" && "$APP_DIR/.venv-ocr/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
 fi
 if [[ "$(cat "$OCR_STAMP" 2>/dev/null)" != "$ocr_sum" ]]; then
-  "$APP_DIR/.venv-ocr/bin/pip" install -q -r "$APP_DIR/requirements-ocr.txt" \
-    || warn "Library PaddleOCR gagal dipasang/diperbarui (ulangi: sudo financebot ocr-paddle)"
+  # tanda "terpasang" hanya ditulis bila pip berhasil DAN pustaka bisa diimpor -> pembaruan berikutnya mencoba lagi
+  if ! "$APP_DIR/.venv-ocr/bin/pip" install -q -r "$APP_DIR/requirements-ocr.txt" \
+     || ! "$APP_DIR/.venv-ocr/bin/python" -c "import cv2, onnxruntime, paddleocr" >/dev/null 2>&1; then
+    ocr_ok=0
+    warn "Library PaddleOCR gagal dipasang/diperbarui; dicoba lagi pada pembaruan berikutnya (atau: sudo financebot ocr-paddle)"
+  fi
 fi
 if [[ "$(get_env VOICE_ENABLED)" == "1" && -f "$APP_DIR/requirements-voice.txt" ]]; then
   "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements-voice.txt" \
@@ -435,7 +446,7 @@ UNIT
 # OCR PaddleOCR bersama untuk semua bot (lingkungan Python terpisah) — satu-satunya mesin OCR
 cat > /etc/systemd/system/financebot-ocr.service <<UNIT
 [Unit]
-Description=Finance Bot: OCR PaddleOCR PP-OCRv6 (uji coba, dipakai semua bot)
+Description=Finance Bot: OCR PaddleOCR PP-OCRv6 (dipakai semua bot)
 After=network-online.target
 Wants=network-online.target
 
@@ -481,7 +492,7 @@ if [[ -x "$APP_DIR/.venv-ocr/bin/python" ]]; then
   systemctl enable -q financebot-ocr.service || true
   # restart hanya bila kode/pustaka OCR berubah (memuat model butuh waktu & tidak ada mesin cadangan)
   if [[ "$(cat "$OCR_STAMP" 2>/dev/null)" != "$ocr_sum" ]] || ! systemctl is-active -q financebot-ocr.service; then
-    systemctl restart financebot-ocr.service && echo "$ocr_sum" > "$OCR_STAMP" || true
+    if systemctl restart financebot-ocr.service && [[ "$ocr_ok" == 1 ]]; then echo "$ocr_sum" > "$OCR_STAMP"; fi
   fi
 fi
 # bot tambahan ikut dijalankan ulang dengan kode baru

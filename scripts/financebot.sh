@@ -232,7 +232,6 @@ DB_PATH=$dir/data/finance.db
 RECEIPT_DIR=$dir/data/receipts
 TIMEZONE=$(get_env "$main" TIMEZONE | grep . || echo Asia/Jakarta)
 DAILY_REMINDER=$(get_env "$main" DAILY_REMINDER | grep . || echo 21:00)
-OCR_LANG=$(get_env "$main" OCR_LANG | grep . || echo ind+eng)
 WEB_ENABLED=1
 WEB_HOST=127.0.0.1
 WEB_PORT=$port

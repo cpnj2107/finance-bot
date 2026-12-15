@@ -50,10 +50,23 @@ def _clean(s: str) -> str:
 
 # penanda daftar di awal baris: "- [x] ", "✅ ", "• ", "1. ", "10) ", "☑️ "
 LIST_MARKER = re.compile(r"^\s*(?:[-*•◦▪‣·–—]\s+)?(?:\[[ xX✓✔]?\]\s*)?(?:[✅✔✓☑☐☒❌✖]\ufe0f?\s*)?(?:\d{1,3}[.)]\s+)?")
-# Judul bagian daftar ("Pengeluaran :", "Belanja bulan ini:") — beberapa kata TANPA angka. Baris yang punya
-# nominal ("Belanja daging ayam 54rb") selalu transaksi, bukan judul.
+# Judul bagian daftar ("Pengeluaran :", "Belanja bulan ini:", "Pemasukan 2026:", "Belanja Desember 2026") —
+# beberapa kata. Judul bila diakhiri ":" atau tidak punya nominal (tahun setelah nama bulan/"tahun" bukan
+# nominal). Baris bernominal tanpa ":" ("Belanja daging ayam 54rb") adalah transaksi.
 SECTION_RE = re.compile(r"^\s*(pemasukan|pendapatan|income|masuk|terima|pengeluaran|expense|keluar|belanja|biaya)"
-                        r"(?:\s+[^\W\d]+){0,4}\s*:?\s*$", re.I)
+                        r"(?:\s+[\w/().-]+){0,5}\s*(:?)\s*$", re.I)
+_YEAR_AFTER_MONTH = re.compile(r"\b((?:jan|feb|mar|apr|mei|jun|jul|agu|ags|sep|okt|nov|des)[a-z]*|tahun|thn)"
+                               r"\s+(?:19|20)\d{2}\b", re.I)
+
+
+def _is_section(line: str):
+    """Kembalikan match judul bagian, atau None bila baris ini transaksi."""
+    m = SECTION_RE.match(LIST_MARKER.sub("", line, count=1))
+    if not m:
+        return None
+    if m.group(2):          # diakhiri ":"
+        return m
+    return m if parse_amount(_YEAR_AFTER_MONTH.sub(r"\1", line))[0] is None else None
 
 
 def parse_line(db: DB, user_id: int, line: str, default_type: str | None = None) -> ParsedTx | None:
@@ -127,8 +140,8 @@ def parse_message(db: DB, user_id: int, text: str) -> list[ParsedTx]:
     out = []
     section = None   # judul "Pengeluaran :" / "Pemasukan :" berlaku untuk baris-baris di bawahnya
     for line in re.split(r"[\n;]+", text):
-        m = SECTION_RE.match(LIST_MARKER.sub("", line, count=1))
-        if m and parse_amount(line)[0] is None:
+        m = _is_section(line)
+        if m:
             word = m.group(1).lower()
             section = "income" if word in ("pemasukan", "pendapatan", "income", "masuk", "terima") else "expense"
             continue

@@ -80,6 +80,7 @@ def test_migration_adds_personal_care(tmp_path):
     d.conn.execute("DELETE FROM categories WHERE name='Perawatan Diri'")
     d.conn.execute("UPDATE categories SET keywords='belanja,sabun,sampo,odol,beras' WHERE name='Belanja Harian'")
     d.conn.execute("PRAGMA user_version=1")
+    d.conn.execute("DROP TABLE default_kw_offered")   # database versi lama belum punya tabel ini
     d.conn.commit()
     d2 = DB(path)
     assert d2.category_by_name(1, "Perawatan Diri", "expense")

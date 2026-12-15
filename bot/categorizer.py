@@ -31,6 +31,18 @@ EXPENSE_HINTS = re.compile(
 )
 
 
+# Kata kunci UMUM: cocok hanya bila tak ada kata kunci lain yang lebih spesifik
+# ("perawatan gigi" -> Kesehatan, "grab service fee" -> Transportasi, "service 150rb" -> Maintenance).
+GENERIC_KEYWORDS = {"service", "servis", "perawatan", "perbaikan", "maintenance", "maintenence", "pemeliharaan",
+                    "reparasi"}
+# Benda/bagian rumah: perbaikan & perawatan rumah tetap di kategori Rumah, bukan Maintenance.
+HOUSE_NOUNS = re.compile(
+    r"(?<![a-z0-9])(rumah(?! (?:sakit|makan|bersalin|duka|ibadah))|atap|genteng|plafon|plafond|pagar|taman|kolam|"
+    r"pompa air|toren|tandon|pipa|ledeng|keran|kran|keramik|lantai|dinding|tembok|dapur|kamar mandi|wc|kloset|"
+    r"closet|talang|kanopi|teralis|pintu|jendela|kusen|septic ?tank|sumur|instalasi listrik|korsleting|bocor|"
+    r"rembes)(?![a-z0-9])")
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9&.\- ]", " ", (s or "").lower())).strip()
 
@@ -65,16 +77,21 @@ def categorize(db: DB, user_id: int, text: str, type_: str = "expense", extra: s
         return best[0], 0.95, best[1]
 
     # 2) kata kunci
-    best_score, best_cat, best_kw = 0, None, ""
+    best_score, best_cat, best_kw, generic_hit = 0, None, "", False
     for cat in db.categories(user_id, type_):
         for kw in (cat["keywords"] or "").split(","):
             kw = kw.strip().lower()
             if not kw:
                 continue
             if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", hay):
-                score = len(kw) + (3 if " " in kw else 0)
+                generic_hit = generic_hit or kw in GENERIC_KEYWORDS
+                score = 1 if kw in GENERIC_KEYWORDS else len(kw) + (3 if " " in kw else 0)
                 if score > best_score:
                     best_score, best_cat, best_kw = score, cat, kw
+    if best_cat and (best_cat["name"] == "Maintenance" or generic_hit) and HOUSE_NOUNS.search(hay):
+        rumah = next((c for c in db.categories(user_id, type_) if c["name"] == "Rumah"), None)
+        if rumah:
+            best_cat = rumah
     if best_cat:
         conf = min(0.9, 0.5 + best_score / 20)
         return best_cat, conf, best_kw

@@ -156,7 +156,7 @@ DEFAULT_CATEGORIES = [
      "sensodyne,ciptadent,lux,lifebuoy,dettol,giv,nuvo,shinzui,biore,gillette,gillet,cukur,foamy,"
      "sunsilk,pantene,clear,dove,emeron,head shoulders,deodoran,rexona,ponds,garnier,wardah,citra,vaseline,"
      "nivea,marina,skincare,kosmetik,lipstik,parfum,gatsby,conditioner,handbody,hand body,lotion,kapas,"
-     "cotton bud,pembalut,softex,charm,laurier,salon,barbershop,perawatan wajah,perawatan rambut,perawatan kulit,perawatan kuku,facial,creambath,cat rambut"),
+     "cotton bud,pembalut,softex,charm,laurier,salon,barbershop,perawatan wajah,perawatan rambut,perawatan kulit,perawatan kuku,facial,creambath,cat rambut,cat kuku,kutek"),
     ("Transportasi", "expense", "🚗",
      "bensin,pertamax,pertalite,solar,spbu,pertamina,shell,bp akr,vivo,parkir,tol,e-toll,etoll,gojek,goride,"
      "gocar,grab,grabbike,grabcar,maxim,ojek,ojol,taksi,taxi,bluebird,krl,commuter,mrt,lrt,transjakarta,"
@@ -167,7 +167,7 @@ DEFAULT_CATEGORIES = [
      "netflix,spotify,youtube premium,disney,vidio,langganan,subscription,asuransi,premi"),
     ("Rumah", "expense", "🏠",
      "sewa,kontrakan,kos,kost,kosan,renovasi,perabot,furniture,ikea,informa,ace hardware,mr diy,tukang,"
-     "listrik rumah,cat,semen,laundry,cuci,perbaikan rumah,perawatan rumah,servis rumah,service rumah"),
+     "listrik rumah,cat,semen,laundry,cuci"),
     ("Maintenance", "expense", "🔧",
      # umum
      "maintenance,maintenence,pemeliharaan,perawatan,perbaikan,reparasi,servis,service,sparepart,spare part,"
@@ -178,7 +178,7 @@ DEFAULT_CATEGORIES = [
      "radiator,shockbreaker,kaki kaki,ketok magic,body repair,poles mobil,"
      # elektronik & peralatan
      "servis ac,service ac,cuci ac,isi freon,freon,servis kulkas,servis mesin cuci,servis tv,servis laptop,"
-     "service laptop,servis hp,service hp,ganti lcd,ganti baterai"),
+     "service laptop,servis hp,service hp,ganti lcd,ganti baterai,cat mobil,cat motor,cuci motor,cuci mobil,salon mobil"),
     ("Kesehatan", "expense", "💊",
      "obat,apotek,apotik,kimia farma,k24,century,guardian,dokter,klinik,rumah sakit,rs,puskesmas,vitamin,"
      "halodoc,alodokter,periksa,lab,gigi,kacamata,optik,betadine,hansaplast,minyak kayu putih,tolak angin,antangin,promag,paracetamol,panadol,bodrex,mixagrip"),
@@ -195,7 +195,7 @@ DEFAULT_CATEGORIES = [
      "ultah,ulang tahun,wedding,weeding,nikahan,pernikahan,resepsi,lamaran,duka,berduka,takziah,melayat,lelayu,"
      "karangan bunga,bunga papan,bunga duka,bunga ucapan,parsel,hampers"),
     ("Biaya Admin", "expense", "🏦",
-     "admin,adm,biaya adm,biaya admin,biaya transfer,fee,materai,meterai,potongan,pajak,denda"),
+     "admin,adm,biaya adm,biaya admin,biaya transfer,fee,materai,meterai,potongan,pajak,denda,maintenance kartu,biaya kartu,iuran kartu"),
     ("Hutang & Piutang", "expense", "🤝", "bayar hutang,cicil hutang,pinjaman,pinjam,paylater,kredivo,akulaku,spaylater"),
     ("Lainnya", "expense", "📦", ""),
     ("Gaji", "income", "💼", "gaji,salary,payroll,upah,thr,lembur,insentif"),
@@ -228,6 +228,7 @@ class DB:
             self.conn.commit()
         self._migrate_v2()
         self._migrate_v3()
+        self._migrate_v4()
         self._sync_default_keywords()
 
     def _migrate_v2(self):
@@ -279,20 +280,45 @@ class DB:
         except sqlite3.Error:
             pass
 
+    def _migrate_v4(self):
+        """Sekali jalan: kategori Rumah kembali ke kata kunci semula (aturan rumah kini di categorizer)."""
+        try:
+            if self.conn.execute("PRAGMA user_version").fetchone()[0] >= 4:
+                return
+            with self.lock:
+                moved = {"perbaikan rumah", "perawatan rumah", "servis rumah", "service rumah"}
+                for r in self.conn.execute("SELECT id, keywords FROM categories WHERE name='Rumah' "
+                                           "AND type='expense'").fetchall():
+                    kws = [k for k in (r["keywords"] or "").split(",") if k and k.strip() not in moved]
+                    self.conn.execute("UPDATE categories SET keywords=? WHERE id=?", (",".join(kws), r["id"]))
+                self.conn.execute("PRAGMA user_version=4")
+                self.conn.commit()
+        except sqlite3.Error:
+            pass
+
     def _sync_default_keywords(self):
-        """Tambahkan kata kunci bawaan versi baru ke kategori bawaan milik pengguna yang sudah ada."""
+        """Tambahkan kata kunci bawaan yang BARU (belum pernah ditawarkan) ke kategori bawaan pengguna.
+        Kata kunci bawaan yang sudah pernah ditawarkan lalu dihapus pengguna tidak dikembalikan."""
         try:
             with self.lock:
+                self.conn.execute("CREATE TABLE IF NOT EXISTS default_kw_offered("
+                                  "category_id INTEGER NOT NULL, keyword TEXT NOT NULL, "
+                                  "PRIMARY KEY(category_id, keyword))")
                 rows = self.conn.execute("SELECT id, name, type, keywords FROM categories").fetchall()
                 defaults = {(n, t): kw for n, t, _, kw in DEFAULT_CATEGORIES}
                 for r in rows:
                     kw = defaults.get((r["name"], r["type"]))
                     if not kw:
                         continue
+                    offered = {x[0] for x in self.conn.execute(
+                        "SELECT keyword FROM default_kw_offered WHERE category_id=?", (r["id"],))}
                     have = [k for k in (r["keywords"] or "").split(",") if k]
-                    add = [k for k in kw.split(",") if k and k not in have]
+                    new = [k for k in kw.split(",") if k and k not in offered]
+                    add = [k for k in new if k not in have]
                     if add:
                         self.conn.execute("UPDATE categories SET keywords=? WHERE id=?", (",".join(have + add), r["id"]))
+                    self.conn.executemany("INSERT OR IGNORE INTO default_kw_offered(category_id, keyword) VALUES(?,?)",
+                                          [(r["id"], k) for k in new])
                 self.conn.commit()
         except sqlite3.Error:
             pass
@@ -335,10 +361,13 @@ class DB:
             if not with_defaults:
                 return True
             for n, t, ic, kw in DEFAULT_CATEGORIES:
-                c.execute(
+                cur = c.execute(
                     "INSERT OR IGNORE INTO categories(user_id,name,type,icon,keywords) VALUES(?,?,?,?,?)",
                     (user_id, n, t, ic, kw),
                 )
+                if cur.rowcount:   # kata kunci bawaan dicatat sudah ditawarkan (hapusan pengguna tidak dikembalikan)
+                    c.executemany("INSERT OR IGNORE INTO default_kw_offered(category_id, keyword) VALUES(?,?)",
+                                  [(cur.lastrowid, k) for k in kw.split(",") if k])
             for n, k in DEFAULT_ACCOUNTS:
                 cur = c.execute("INSERT OR IGNORE INTO accounts(user_id,name,kind) VALUES(?,?,?)", (user_id, n, k))
                 c.execute("UPDATE users SET default_account_id=? WHERE id=?", (cur.lastrowid, user_id))

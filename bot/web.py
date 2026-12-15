@@ -295,7 +295,10 @@ def recent(db: DB, uid: int, q: dict) -> dict:
     """Transaksi terakhir dicatat untuk Beranda: jam catat (WIB), sumber, jumlah barang struk."""
     from datetime import datetime, timezone
     from .utils import TZ
-    limit = max(1, min(50, int(q.get("limit", 8) or 8)))
+    try:
+        limit = max(1, min(50, int(q.get("limit", 8) or 8)))
+    except (TypeError, ValueError):
+        limit = 8
     offset = max(0, int(q.get("offset", 0) or 0))
     type_ = q.get("type") if q.get("type") in ("expense", "income", "transfer") else None
     rows = db.recent_tx(uid, limit + 1, offset, type_)

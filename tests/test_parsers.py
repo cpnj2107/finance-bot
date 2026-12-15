@@ -249,6 +249,7 @@ def test_merchant_carrisatsbn_makan(tmp_path):
         assert cat["name"] == "Makan & Minum", text
     # database lama: kata kunci baru ditambahkan saat bot dinyalakan ulang
     db.conn.execute("UPDATE categories SET keywords='makan' WHERE name='Makan & Minum'")
+    db.conn.execute("DROP TABLE default_kw_offered")   # database versi lama belum punya tabel ini
     db.conn.commit()
     db2 = DB(tmp_path / "f.db")
     assert categorize(db2, 1, "QRIS CARRISATSBN", "expense")[0]["name"] == "Makan & Minum"
@@ -327,6 +328,16 @@ def test_section_headers_still_work(tmp_path):
     ("servis laptop 350rb", "Maintenance"), ("tambal ban 15rb", "Maintenance"),
     ("bensin 50rb", "Transportasi"), ("sewa rumah 2jt", "Rumah"), ("perawatan wajah 200rb", "Perawatan Diri"),
     ("cat rambut 120rb", "Perawatan Diri"), ("service charge 15rb", "Makan & Minum"),
+    # kata umum (servis/perawatan/perbaikan) kalah dari kata kunci spesifik
+    ("perawatan gigi 300k", "Kesehatan"), ("servis gigi 100k", "Kesehatan"),
+    ("biaya perawatan ibu di rs 2jt", "Kesehatan"), ("gofood 50k service fee", "Makan & Minum"),
+    ("grab service fee 3k", "Transportasi"), ("service fee 5k", "Biaya Admin"),
+    ("biaya maintenance kartu 10k", "Biaya Admin"),
+    # urusan rumah tetap di Rumah
+    ("perbaikan atap 500k", "Rumah"), ("perbaikan pagar 300k", "Rumah"), ("perawatan taman 200k", "Rumah"),
+    ("servis pompa air 150k", "Rumah"), ("service ac rumah 150k", "Rumah"),
+    ("cat rumah dan perbaikan atap 2jt", "Rumah"), ("perawatan rumah sakit 3jt", "Kesehatan"),
+    ("cat mobil 1jt", "Maintenance"), ("cuci motor 15rb", "Maintenance"), ("cat kuku 30rb", "Perawatan Diri"),
 ])
 def test_maintenance_category(tmp_path, text, cat):
     from bot.db import DB
@@ -346,6 +357,7 @@ def test_migration_v3_adds_maintenance(tmp_path):
     d.conn.execute("UPDATE categories SET keywords='bensin,parkir,service motor,bengkel,oli,ban' WHERE name='Transportasi'")
     d.conn.execute("UPDATE categories SET keywords='sewa,renovasi,tukang,cat,laundry' WHERE name='Rumah'")
     d.conn.execute("PRAGMA user_version=2")
+    d.conn.execute("DROP TABLE default_kw_offered")
     d.conn.commit()
     d2 = DB(path)
     assert d2.category_by_name(1, "Maintenance", "expense")
@@ -353,3 +365,44 @@ def test_migration_v3_adds_maintenance(tmp_path):
     assert "tukang" in d2.category_by_name(1, "Rumah", "expense")["keywords"].split(",")
     assert categorize(d2, 1, "bengkel ganti oli", "expense")[0]["name"] == "Maintenance"
     assert categorize(d2, 1, "bensin", "expense")[0]["name"] == "Transportasi"
+
+
+def test_deleted_default_keyword_stays_deleted(tmp_path):
+    from bot.db import DB
+    path = tmp_path / "f.db"
+    d = DB(path)
+    d.ensure_user(1, "A", 1)
+    c = d.category_by_name(1, "Maintenance", "expense")
+    kws = [k for k in c["keywords"].split(",") if k not in ("perawatan", "service")]
+    d.conn.execute("UPDATE categories SET keywords=? WHERE id=?", (",".join(kws), c["id"]))
+    d.conn.commit()
+    d2 = DB(path)
+    got = d2.category_by_name(1, "Maintenance", "expense")["keywords"].split(",")
+    assert "perawatan" not in got and "service" not in got and "ganti oli" in got
+
+
+def test_migration_v4_restores_rumah(tmp_path):
+    from bot.db import DB
+    path = tmp_path / "f.db"
+    d = DB(path)
+    d.ensure_user(1, "A", 1)
+    d.conn.execute("UPDATE categories SET keywords=keywords||',perbaikan rumah,perawatan rumah' WHERE name='Rumah'")
+    d.conn.execute("PRAGMA user_version=3")
+    d.conn.commit()
+    got = DB(path).category_by_name(1, "Rumah", "expense")["keywords"].split(",")
+    assert "perawatan rumah" not in got and "perbaikan rumah" not in got and "tukang" in got
+
+
+@pytest.mark.parametrize("text,want", [
+    ("Pemasukan 2026:\njual kue 100k", [("income", 100000)]),
+    ("Belanja bulanan Desember 2026:\nberas 70k\nminyak 30k", [("expense", 70000), ("expense", 30000)]),
+    ("Belanja Desember 2026\nberas 70k", [("expense", 70000)]),
+    ("Belanja daging ayam 54k", [("expense", 54000)]),
+    ("biaya 2000", [("expense", 2000)]),
+])
+def test_section_header_with_year(tmp_path, text, want):
+    from bot.db import DB
+    from bot.text_parser import parse_message
+    db = DB(tmp_path / "f.db")
+    db.ensure_user(1, "A", 1)
+    assert [(p.type, p.amount) for p in parse_message(db, 1, text)] == want

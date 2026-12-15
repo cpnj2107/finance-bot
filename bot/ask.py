@@ -155,7 +155,7 @@ ringkasan""".split())
 CAT_ALIASES = {"jajan": "Makan & Minum", "kuliner": "Makan & Minum", "makanan": "Makan & Minum",
                "groceries": "Belanja Harian", "sembako": "Belanja Harian", "transport": "Transportasi",
                "ojol": "Transportasi", "utilitas": "Tagihan & Utilitas", "skincare": "Perawatan Diri",
-               "perawatan": "Perawatan Diri", "anak": "Keluarga & Anak", "donasi": "Sosial & Donasi",
+               "perawatan": "Maintenance", "anak": "Keluarga & Anak", "donasi": "Sosial & Donasi",
                "sosial": "Sosial & Donasi", "admin": "Biaya Admin",
                "maintenance": "Maintenance", "maintenence": "Maintenance", "servis": "Maintenance",
                "service": "Maintenance", "perbaikan": "Maintenance", "jualan": "Usaha / Jualan", "usaha": "Usaha / Jualan"}
