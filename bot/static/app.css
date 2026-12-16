@@ -168,6 +168,9 @@ select,input[type=date],input[type=search]{color:var(--ink);background:var(--sur
 .pn-arrow svg{width:18px;height:18px;stroke-width:2}
 .pn-arrow:hover:not(:disabled){background:var(--surface-2)}
 .pn-arrow:active:not(:disabled){transform:scale(.94)}
+.eye-btn[aria-pressed="false"]{color:var(--ink-2)}
+.eye-btn[aria-pressed="true"]{background:var(--surface-2)}
+.tx-head .eye-btn{margin-left:auto}
 .pn-arrow:disabled{opacity:.3;cursor:default}
 .pn-mid{min-width:0;padding:0 8px}
 .pn-label{font-size:26px;white-space:nowrap}

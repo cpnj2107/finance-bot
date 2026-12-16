@@ -29,6 +29,8 @@
     <symbol id="i-print" viewBox="0 0 24 24"><path d="M7 9V4h10v5M7 17H5v-6h14v6h-2M7 14h10v6H7z"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20 16l-5-5-8 8"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.6A10 10 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.8M6.4 6.9C3.9 8.6 2.5 12 2.5 12S6 18.5 12 18.5a9.5 9.5 0 0 0 4.3-1M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   </defs>
 </svg>
@@ -88,6 +90,7 @@
             <div class="sub" id="periodLabel">Memuat…</div>
           </div>
           <button class="pn-arrow" id="pNext" aria-label="Periode berikutnya" title="Berikutnya (→)"><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+          <button class="pn-arrow eye-btn" data-eye aria-pressed="false" aria-label="Tampilkan nominal" title="Tampilkan nominal"><svg aria-hidden="true"><use href="#i-eye-off"/></svg></button>
         </div>
         <div class="controls">
           <div class="seg" role="group" aria-label="Jenis periode" id="periodSeg">
@@ -278,6 +281,7 @@
     <section class="view narrow" id="v-tx" hidden>
       <header class="tx-head">
         <div><h1>Transaksi</h1><div class="sub" id="txHint"></div></div>
+        <button class="pn-arrow eye-btn" data-eye aria-pressed="false" aria-label="Tampilkan nominal" title="Tampilkan nominal"><svg aria-hidden="true"><use href="#i-eye-off"/></svg></button>
         <select id="fPeriod" aria-label="Periode">
           <option value="bulan">Bulan ini</option><option value="bulanlalu">Bulan lalu</option>
           <option value="minggu">Minggu ini</option><option value="3bulan">3 bulan</option>
@@ -297,7 +301,9 @@
 
     <!-- ---------------------------------------------------- LAINNYA -->
     <section class="view narrow" id="v-more" hidden>
-      <h1>Lainnya</h1>
+      <header class="tx-head"><h1>Lainnya</h1>
+        <button class="pn-arrow eye-btn" data-eye aria-pressed="false" aria-label="Tampilkan nominal" title="Tampilkan nominal"><svg aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+      </header>
       <div class="card">
         <div class="card-head"><div><h2>Dompet</h2><p class="hint">Ketuk dompet untuk koreksi saldo, jadikan default, atau arsipkan</p></div>
           <button class="btn" id="addAccBtn">Tambah dompet</button></div>

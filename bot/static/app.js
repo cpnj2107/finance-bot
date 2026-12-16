@@ -125,7 +125,7 @@ function txForm(form, d, { mode, onSubmit, onDelete, receiptId }) {
 
   const amt = F("amount"), hint = form.querySelector(".amt-hint");
   amt.addEventListener("input", () => { const v = parseAmt(amt.value);
-    hint.textContent = v && /[a-z]/i.test(amt.value) ? "= " + fmtRp(v) : ""; });
+    hint.textContent = v && /[a-z]/i.test(amt.value) ? "= " + fmtRpRaw(v) : ""; });
   amt.addEventListener("blur", () => { const v = parseAmt(amt.value); if (v) { amt.value = fmtInput(v); hint.textContent = ""; } });
 
   form.querySelector("[data-act=delete]")?.addEventListener("click", () => onDelete && onDelete());
@@ -158,7 +158,7 @@ function txForm(form, d, { mode, onSubmit, onDelete, receiptId }) {
 
 function savedToast(res, verb = "Tersimpan") {
   const t = res.tx, sign = t.type === "income" ? "+" : t.type === "expense" ? "−" : "";
-  let msg = `✅ ${verb}: ${t.type === "transfer" ? "🔁 " + esc(t.account) + " → " + esc(t.to_account) : esc(t.icon || "") + " " + esc(t.category || "")} <b>${sign}${fmtRp(t.amount)}</b>`;
+  let msg = `✅ ${verb}: ${t.type === "transfer" ? "🔁 " + esc(t.account) + " → " + esc(t.to_account) : esc(t.icon || "") + " " + esc(t.category || "")} <b>${sign}${fmtRpRaw(t.amount)}</b>`;
   if (res.created_account) msg += `<br>Dompet baru dibuat: ${esc(res.created_account)}`;
   if (res.alert) msg += `<br>${esc(res.alert)}`;
   toast(msg, res.alert ? "warn" : "ok");
@@ -189,7 +189,7 @@ const Add = {
         const r = await api("/api/quick", { method: "POST", body: { text } });
         if (my !== seq) return;
         prev.innerHTML = r.items.map(i => `<div class="qi"><span>${i.type === "transfer" ? "Pindah dana, " + esc(i.account) + " ke " + esc(i.to_account) : esc(i.category) + ", " + esc(i.account)}<small>${esc(i.note)}, ${fmtDate(i.date)}</small></span>
-          <b class="num ${i.type === "income" ? "inc" : ""}">${i.type === "income" ? "+" : i.type === "expense" ? "−" : ""}${fmtRp(i.amount)}</b></div>`).join("");
+          <b class="num ${i.type === "income" ? "inc" : ""}">${i.type === "income" ? "+" : i.type === "expense" ? "−" : ""}${fmtRpRaw(i.amount)}</b></div>`).join("");
         btn.disabled = false; btn.textContent = r.items.length > 1 ? `Simpan ${r.items.length} transaksi` : "Simpan";
       } catch (e) { if (my === seq) { prev.innerHTML = `<div class="qi muted">${esc(e.message)}</div>`; btn.disabled = true; } }
     };
@@ -264,18 +264,18 @@ const Scan = {
       r.bank && ["Bank / aplikasi", esc(r.bank)],
       r.merchant && [r.doc_type === "transfer" ? (r.draft.type === "income" ? "Pengirim" : "Penerima") : "Merchant", esc(r.merchant)],
       r.ref_no && ["No. referensi", esc(r.ref_no)],
-      r.draft.fee && ["Biaya admin", fmtRp(r.draft.fee) + " (dicatat terpisah)"],
+      r.draft.fee && ["Biaya admin", fmtRpRaw(r.draft.fee) + " (dicatat terpisah)"],
       r.account_reason && ["Dompet", esc(r.account_reason)],
     ].filter(Boolean);
     const who = r.merchant ? `<div class="scan-who">${esc(r.merchant)}</div>` : "";
-    $("#scanInfo").innerHTML = `<div class="scan-lbl">Terbaca dari ${esc((DOC_LBL[r.doc_type] || "dokumen").toLowerCase())}</div><div class="scan-amt num">${fmtRp(r.draft.amount || 0)}</div>${who}` + (r.duplicate_of ? `<div class="warnbox">Sepertinya sudah pernah dicatat (transaksi #${r.duplicate_of}). Periksa dulu agar tidak dobel.</div>` : "") +
+    $("#scanInfo").innerHTML = `<div class="scan-lbl">Terbaca dari ${esc((DOC_LBL[r.doc_type] || "dokumen").toLowerCase())}</div><div class="scan-amt num">${fmtRpRaw(r.draft.amount || 0)}</div>${who}` + (r.duplicate_of ? `<div class="warnbox">Sepertinya sudah pernah dicatat (transaksi #${r.duplicate_of}). Periksa dulu agar tidak dobel.</div>` : "") +
       `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>` +
-      (r.items.length ? `<details><summary>${r.items.length} item terbaca</summary><table>${r.items.map(([n, v]) => `<tr><td>${esc(n)}</td><td class="r num">${fmtRp(v)}</td></tr>`).join("")}</table></details>` : "") +
+      (r.items.length ? `<details><summary>${r.items.length} item terbaca</summary><table>${r.items.map(([n, v]) => `<tr><td>${esc(n)}</td><td class="r num">${fmtRpRaw(v)}</td></tr>`).join("")}</table></details>` : "") +
       (r.notes.length ? `<p class="hint">${r.notes.map(esc).join("<br>")}</p>` : "");
     if (r.alternatives && r.alternatives.length) {
       const box = document.createElement("div"); box.className = "warnbox altpick";
       box.innerHTML = "Angka total terbaca berbeda. Pilih yang sesuai struk: " +
-        [r.draft.amount].concat(r.alternatives).map(a => `<button type="button" class="chip" data-amt="${a}">${fmtRp(a)}</button>`).join(" ");
+        [r.draft.amount].concat(r.alternatives).map(a => `<button type="button" class="chip" data-amt="${a}">${fmtRpRaw(a)}</button>`).join(" ");
       box.addEventListener("click", e => {
         const b = e.target.closest("[data-amt]"); if (!b) return;
         const inp = $("#scanForm").elements.amount; inp.value = fmtInput(+b.dataset.amt);
@@ -311,11 +311,12 @@ const Tx = {
       const d = await api("/api/tx?" + this.params());
       this.rows = reset ? d.rows : this.rows.concat(d.rows); this.more = d.has_more;
       $("#txHint").textContent = `${d.count} transaksi`;
-      $("#txSum").innerHTML = `<span>Uang keluar<b class="num c-out">${fmtRp(d.sum_expense)}</b></span><span>Uang masuk<b class="num c-in">${fmtRp(d.sum_income)}</b></span>`;
+      this.sums = [d.sum_expense, d.sum_income];
       this.render();
     } catch (e) { if (e.status !== 401) $("#txList").innerHTML = `<div class="empty">Gagal memuat: ${esc(e.message)}</div>`; }
   },
   render() {
+    if (this.sums) $("#txSum").innerHTML = `<span>Uang keluar<b class="num c-out">${fmtRp(this.sums[0])}</b></span><span>Uang masuk<b class="num c-in">${fmtRp(this.sums[1])}</b></span>`;
     if (!this.rows.length) { $("#txList").innerHTML = `<div class="empty">Tidak ada transaksi.<br><button class="btn" data-go="add">Catat transaksi</button></div>`; $("#moreBtn").hidden = true; return; }
     const groups = [];
     this.rows.forEach(t => { const g = groups[groups.length - 1]; if (g && g.date === t.date) g.items.push(t); else groups.push({ date: t.date, items: [t] }); });
@@ -341,13 +342,13 @@ const Tx = {
       onSubmit: async p => { const res = await api("/api/tx/" + id, { method: "PUT", body: p });
         $("#editDlg").close(); savedToast(res, "Diperbarui"); App.touch(); this.load(true); if (App.view === "home") Dash.load(); },
       onDelete: async () => {
-        if (!confirm(`Hapus transaksi ini?\n${t.note} · ${fmtRp(t.amount)}\n\nTindakan ini tidak bisa dibatalkan.`)) return;
+        if (!confirm(`Hapus transaksi ini?\n${t.note} · ${fmtRpRaw(t.amount)}\n\nTindakan ini tidak bisa dibatalkan.`)) return;
         try { await api("/api/tx/" + id, { method: "DELETE" }); $("#editDlg").close(); toast("🗑 Transaksi dihapus", "ok"); App.touch(); this.load(true); if (App.view === "home") Dash.load(); }
         catch (e) { toast("❌ " + esc(e.message), "err"); } } });
     if (t.items && t.items.length) {
       const det = document.createElement("details"); det.className = "items";
       det.innerHTML = `<summary>${t.items.length} barang di struk</summary><table>${t.items.map(i =>
-        `<tr><td>${esc(i.name)}${i.qty && i.qty !== 1 ? " ×" + i.qty : ""}</td><td class="r num">${fmtRp(i.amount)}</td></tr>`).join("")}</table>`;
+        `<tr><td>${esc(i.name)}${i.qty && i.qty !== 1 ? " ×" + i.qty : ""}</td><td class="r num">${fmtRpRaw(i.amount)}</td></tr>`).join("")}</table>`;
       $("#editForm").insertBefore(det, $("#editForm .actions"));
     }
     $("#editDlg").showModal();
@@ -394,7 +395,7 @@ const More = {
   account(id) {
     const a = App.meta.accounts.find(x => x.id === +id);
     const f = ask(a.name, `
-      <p class="hint">Saldo tercatat: <b class="num">${fmtRp(a.balance)}</b></p>
+      <p class="hint">Saldo tercatat: <b class="num">${fmtRpRaw(a.balance)}</b></p>
       <label class="lbl">Saldo sebenarnya sekarang (lihat di aplikasi bank / dompet)</label>
       <div class="amt"><span>Rp</span><input name="bal" inputmode="decimal" placeholder="${fmtInput(Math.max(0, a.balance))}"></div>
       <p class="hint">Koreksi saldo tidak dihitung sebagai pemasukan/pengeluaran.</p>
@@ -537,3 +538,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && Ap
 
 initLogin(); Scan.init(); Tx.init(); More.init();
 App.start();
+
+// Tombol mata: gambar ulang semua angka saat nominal ditampilkan/disembunyikan
+syncEye();
+document.addEventListener("amtchange", () => {
+  Dash.rerender();
+  if (Recent.loaded) Recent.render();
+  if (Tx.sums) Tx.render();
+  if (App.meta) { More.render(); if (More.budgets) More.renderBud(); }
+});

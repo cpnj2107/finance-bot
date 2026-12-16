@@ -3,11 +3,43 @@
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmtRp = v => (v < 0 ? "-" : "") + "Rp" + Math.round(Math.abs(v)).toLocaleString("id-ID");
-const short = v => { const a = Math.abs(v), s = v < 0 ? "-" : "";
+// ---- Sembunyikan nominal (tombol mata). Default TERSEMBUNYI setiap kali aplikasi dibuka; tetap terlihat selama
+// sesi tab ini, dan tersembunyi lagi bila aplikasi ditinggal (di latar belakang) lebih dari AMT_IDLE_MS.
+const AMT_KEY = "fb_show_amt", AMT_MASK = "•••••", AMT_IDLE_MS = 2 * 60 * 1000;
+let amtShown = false;
+try { amtShown = sessionStorage.getItem(AMT_KEY) === "1"; } catch (e) { /* abaikan */ }
+/** Nominal apa adanya, untuk yang sedang diketik/diperiksa pengguna (form, hasil scan, pratinjau, notifikasi simpan). */
+const fmtRpRaw = v => (v < 0 ? "-" : "") + "Rp" + Math.round(Math.abs(v)).toLocaleString("id-ID");
+const fmtRp = v => amtShown ? fmtRpRaw(v) : "Rp" + AMT_MASK;
+const short = v => amtShown ? shortRaw(v) : "•••";
+/** Teks dari server yang berisi nominal ("Rp300.000, bulan lalu belum ada", "naik Rp1,2jt"): disamarkan bila tersembunyi. */
+const maskTxt = s => amtShown ? String(s ?? "") :
+  String(s ?? "").replace(/Rp\s?\d[\d.,]*(?:\s?(?:rb|ribu|jt|juta|M|miliar)\b)?/gi, "Rp" + AMT_MASK);
+const shortRaw = v => { const a = Math.abs(v), s = v < 0 ? "-" : "";
   if (a >= 1e9) return s + (a/1e9).toFixed(1).replace(".0","").replace(".",",") + "M";
   if (a >= 1e6) return s + (a/1e6).toFixed(1).replace(".0","").replace(".",",") + "jt";
   if (a >= 1e3) return s + Math.round(a/1e3) + "rb"; return s + Math.round(a); };
+function syncEye() {
+  document.documentElement.classList.toggle("amt-hidden", !amtShown);
+  $$("[data-eye]").forEach(b => {
+    b.setAttribute("aria-pressed", String(amtShown));
+    b.title = b.ariaLabel = amtShown ? "Sembunyikan nominal" : "Tampilkan nominal";
+    b.querySelector("use").setAttribute("href", amtShown ? "#i-eye" : "#i-eye-off");
+  });
+}
+function setAmtShown(on) {
+  if (on === amtShown) return;
+  amtShown = on;
+  try { sessionStorage.setItem(AMT_KEY, on ? "1" : "0"); } catch (e) { /* abaikan */ }
+  syncEye();
+  document.dispatchEvent(new CustomEvent("amtchange"));
+}
+document.addEventListener("click", e => { if (e.target.closest("[data-eye]")) setAmtShown(!amtShown); });
+let amtHiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) amtHiddenAt = Date.now();
+  else if (amtShown && amtHiddenAt && Date.now() - amtHiddenAt > AMT_IDLE_MS) setAmtShown(false);
+});
 const fmtDate = iso => { const d = new Date(iso + "T00:00:00");
   return d.toLocaleDateString("id-ID", {day:"numeric", month:"short", year:"numeric"}); };
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();

@@ -173,7 +173,7 @@ function renderHero(p) {
 function renderHighlight(s) {
   const h = s.insights && s.insights.highlight, t = s.totals;
   if (h) {
-    $("#kHiL").textContent = h.label; $("#kHi").textContent = h.title; $("#kHi").title = h.title; $("#kHiF").textContent = h.sub;
+    $("#kHiL").textContent = maskTxt(h.label); $("#kHi").textContent = maskTxt(h.title); $("#kHi").title = maskTxt(h.title); $("#kHiF").textContent = maskTxt(h.sub);
   } else {
     $("#kHiL").textContent = "Rata-rata pengeluaran per hari"; $("#kHi").textContent = fmtRp(t.avg_per_day); $("#kHi").title = "";
     $("#kHiF").innerHTML = t.projection ? `Perkiraan akhir periode <span class="num">${fmtRp(t.projection)}</span>` : "Belum ada perubahan berarti";
@@ -346,7 +346,7 @@ function renderTrend(s) {
 
 function renderSide(s) {
   const notes = (s.insights && s.insights.notes) || [];
-  $("#insight").innerHTML = notes.length ? notes.map(n => `<p class="${esc(n.kind)}">${esc(n.text)}</p>`).join("")
+  $("#insight").innerHTML = notes.length ? notes.map(n => `<p class="${esc(n.kind)}">${esc(maskTxt(n.text))}</p>`).join("")
     : '<p>Belum ada perubahan yang berarti dibanding bulan lalu. Harga barang dibandingkan dari struk yang di-scan.</p>';
   $("#top").innerHTML = s.top.length ? s.top.map(m => `<div class="acc"><span>${esc(m.name.slice(0, 40))}<span class="k">${m.n} transaksi</span></span><span class="num">${fmtRp(m.total)}</span></div>`).join("")
     : '<div class="empty">Belum ada pengeluaran</div>';
@@ -451,7 +451,7 @@ const Recent = {
     try {
       const off = append ? this.rows.length : 0, lim = append ? 10 : 7;
       const r = await api(`/api/recent?limit=${lim}&offset=${off}&type=${this.type}`);
-      this.rows = append ? this.rows.concat(r.rows) : r.rows; this.more = r.has_more; this.render();
+      this.rows = append ? this.rows.concat(r.rows) : r.rows; this.more = r.has_more; this.loaded = true; this.render();
       if (!append && !this.type && r.rows.length) {
         try { localStorage.setItem(SEEN_KEY, String(Math.max(...r.rows.map(t => t.id)))); } catch (e) { /* abaikan */ }
       }
