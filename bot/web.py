@@ -74,6 +74,143 @@ def previous_period(s: date, e: date) -> tuple[date, date]:
     return s - timedelta(days=length), s - timedelta(days=1)
 
 
+def _same_day(d: date, year: int, month: int) -> date:
+    """Tanggal `d.day` di bulan lain, dipotong ke akhir bulan itu (31 Des -> 30 Nov, 29 Feb -> 28 Feb)."""
+    return date(year, month, min(d.day, month_range(year, month)[1].day))
+
+
+def _short(d: date) -> str:
+    return f"{d.day} {NAMA_BULAN[d.month][:3]}"
+
+
+def _span(a: date, b: date) -> str:
+    if a.year == b.year and a.month == b.month:
+        return f"{a.day}–{b.day} {NAMA_BULAN[a.month][:3]} {a.year}"
+    return f"{_short(a)} {a.year if a.year != b.year else ''}".rstrip() + f" – {_short(b)} {b.year}"
+
+
+def period_compare(db: DB, uid: int, s: date, e: date, t: date, mode: str = "") -> dict:
+    """Periode yang dipilih dibanding periode sebelumnya, untuk grafik "dibanding periode lalu".
+    minggu: batang per hari vs minggu lalu; bulan: jumlah berjalan per tanggal vs bulan lalu;
+    tahun: batang per bulan vs tahun lalu; rentang pilihan: vs rentang sama panjang tepat sebelumnya.
+    Periode yang masih berjalan dibandingkan sampai titik yang sama ("to_date")."""
+    length = (e - s).days + 1
+    if mode not in ("minggu", "bulan", "tahun", "custom"):
+        if length == 7 and s.weekday() == 0:
+            mode = "minggu"
+        elif s.day == 1 and e == month_range(s.year, s.month)[1]:
+            mode = "bulan"
+        elif (s.month, s.day, e.month, e.day) == (1, 1, 12, 31) and s.year == e.year:
+            mode = "tahun"
+        else:
+            mode = "custom"
+    current = s <= t <= e
+    last = min(e, t) if s <= t else e          # hari terakhir yang sudah berjalan
+    if mode == "bulan":
+        py, pm = (s.year - 1, 12) if s.month == 1 else (s.year, s.month - 1)
+        ps, pe = month_range(py, pm)
+        prev_cut = _same_day(last, py, pm) if current else pe
+    elif mode == "tahun":
+        ps, pe = date(s.year - 1, 1, 1), date(s.year - 1, 12, 31)
+        prev_cut = _same_day(last, s.year - 1, last.month) if current else pe
+    else:
+        ps, pe = s - timedelta(days=length), s - timedelta(days=1)
+        prev_cut = ps + (last - s) if current else pe
+
+    def by_day(a: date, b: date) -> dict:
+        out: dict[str, dict] = {}
+        for r in db.daily_series(uid, a, b):
+            out.setdefault(r["date"], {"income": 0.0, "expense": 0.0})[r["type"]] = r["total"]
+        return out
+
+    def days(a: date, b: date, cut: date | None, data: dict) -> dict:
+        res = {"income": [], "expense": []}
+        d = a
+        while d <= b:
+            v = data.get(d.isoformat(), {})
+            for k in res:
+                res[k].append(None if cut and d > cut else round(v.get(k, 0.0), 2))
+            d += timedelta(days=1)
+        return res
+
+    cur_data, prev_data = by_day(s, e), by_day(ps, pe)
+    future_cut = last if s <= t else None      # periode di masa depan: tidak ada nilai
+    today_index = (t - s).days if current else None
+    kind = "bars"
+    if mode == "tahun":
+        def months(year: int, data: dict, upto: date | None) -> dict:
+            res = {"income": [0.0] * 12, "expense": [0.0] * 12}
+            for k, v in data.items():
+                m = int(k[5:7]) - 1
+                for f in res:
+                    res[f][m] += v.get(f, 0.0)
+            if upto:
+                for f in res:
+                    res[f] = [None if i > upto.month - 1 else round(x, 2) for i, x in enumerate(res[f])]
+            return res
+        labels = [NAMA_BULAN[m][:3] for m in range(1, 13)]
+        cur = months(s.year, cur_data, last if current else None)
+        prev = months(ps.year, prev_data, None)
+        today_index = t.month - 1 if current else None
+        cur_label, prev_label = str(s.year), str(ps.year)
+        unit = "Bulan"
+    elif mode == "bulan":
+        kind = "line"
+        n = max(length, (pe - ps).days + 1)
+        labels = [str(i + 1) for i in range(n)]
+        cur, prev = days(s, e, last if current else None, cur_data), days(ps, pe, None, prev_data)
+        same_year = s.year == ps.year
+        cur_label = NAMA_BULAN[s.month]
+        prev_label = NAMA_BULAN[pm] + ("" if same_year else f" {ps.year}")
+        unit = "Tanggal"
+    else:
+        cur, prev = days(s, e, future_cut if current else None, cur_data), days(ps, pe, None, prev_data)
+        if mode == "minggu":
+            labels = HARI[:]
+            cur_label, prev_label = ("Minggu ini", "Minggu lalu") if current else (_span(s, e), _span(ps, pe))
+            unit = "Hari"
+        else:
+            labels = [_short(s + timedelta(days=i)) for i in range(length)]
+            cur_label, prev_label = _span(s, e), _span(ps, pe)
+            unit = "Tanggal"
+        if length > 62:                        # rentang panjang: dijumlah per kelompok hari (≤ 16 batang)
+            size = -(-length // 16)
+            groups = range(0, length, size)
+            labels = [_short(s + timedelta(days=i)) for i in groups]
+            def chunk(arr):
+                out = []
+                for i in groups:
+                    part = arr[i:i + size]
+                    vals = [v for v in part if v is not None]
+                    out.append(round(sum(vals), 2) if vals else None)
+                return out
+            cur = {k: chunk(v) for k, v in cur.items()}
+            prev = {k: chunk(v) for k, v in prev.items()}
+            today_index = (t - s).days // size if current else None
+            unit = "Mulai"
+
+    cur_to = db.totals(uid, s, last) if s <= t else {"income": 0.0, "expense": 0.0}
+    prev_to = db.totals(uid, ps, prev_cut)
+    prev_full = db.totals(uid, ps, pe)
+    if current and last < e:
+        upto = {"minggu": f"Sampai {['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'][last.weekday()]}",
+                "bulan": f"Sampai tanggal {last.day}",
+                "tahun": f"Sampai {last.day} {NAMA_BULAN[last.month]}"}.get(mode, f"Sampai {_short(last)}")
+    else:
+        upto = None
+    return {
+        "mode": mode, "kind": kind, "unit": unit, "labels": labels, "today_index": today_index,
+        "is_current": current and last < e, "upto": upto,
+        "cur_label": cur_label, "prev_label": prev_label,
+        "cur_range": _span(s, e), "prev_range": _span(ps, pe),
+        "cur": cur, "prev": prev,
+        "to_date": {"cur": {k: cur_to[k] for k in ("income", "expense")},
+                    "prev": {k: prev_to[k] for k in ("income", "expense")}},
+        "prev_full": {k: prev_full[k] for k in ("income", "expense")},
+        "cut_label": (_short(last), _short(prev_cut)),
+    }
+
+
 def _pct(cur: float, prev: float) -> float | None:
     return None if not prev else round((cur - prev) / prev * 100, 1)
 
@@ -264,6 +401,7 @@ def summary(db: DB, uid: int, q: dict) -> dict:
         "budgets": budgets,
         "budget_month": f"{NAMA_BULAN[ref.month]} {ref.year}",
         "trend": trend,
+        "period_compare": period_compare(db, uid, s, e, t, q.get("mode", "")),
         "top": [dict(name=m["m"] or "-", total=m["total"], n=m["n"]) for m in db.top_merchants(uid, s, e, 5)],
         "goals": goals,
         "debts": [{"id": d["id"], "kind": d["kind"], "person": d["person"], "remaining": d["remaining"],

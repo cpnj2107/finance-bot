@@ -171,11 +171,18 @@
 
       <div class="cols">
         <section class="card wide c-trend">
-          <div class="card-head"><div><h2>Masuk dan keluar, 12 bulan</h2><p class="hint" id="trendNote"></p></div>
-            <button class="toggle" data-toggle="trendTable">Lihat tabel</button></div>
-          <div class="legend"><span><i style="background:var(--series-1)"></i>Uang masuk</span><span><i style="background:var(--series-2)"></i>Uang keluar</span></div>
-          <div class="chart-box"><canvas id="trendChart" aria-label="Grafik uang masuk dan keluar per bulan"></canvas></div>
+          <div class="card-head"><div><h2 id="cmpTitle">Dibanding periode lalu</h2><p class="hint" id="cmpSub"></p></div>
+            <div class="cmp-tools">
+              <div class="seg seg-sm" role="group" aria-label="Jenis uang" id="cmpFlow">
+                <button data-f="expense" aria-pressed="true">Uang keluar</button><button data-f="income" aria-pressed="false">Uang masuk</button>
+              </div>
+              <button class="toggle" data-toggle="trendTable">Lihat tabel</button>
+            </div></div>
+          <div class="cmp-sum" id="cmpSum"></div>
+          <div class="legend" id="cmpLegend"></div>
+          <div class="chart-box"><canvas id="trendChart" aria-label="Grafik periode ini dibanding periode lalu"></canvas></div>
           <div class="mini-table" id="trendTable"></div>
+          <p class="cmp-note" id="cmpNote"></p>
         </section>
         <section class="card soft c-ins">
           <h2>Yang perlu diperhatikan</h2>

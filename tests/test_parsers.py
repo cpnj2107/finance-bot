@@ -406,3 +406,27 @@ def test_section_header_with_year(tmp_path, text, want):
     db = DB(tmp_path / "f.db")
     db.ensure_user(1, "A", 1)
     assert [(p.type, p.amount) for p in parse_message(db, 1, text)] == want
+
+
+def test_period_compare_week_month_year(tmp_path):
+    from datetime import date, timedelta
+    from bot.db import DB
+    from bot.web import period_compare
+    db = DB(tmp_path / "f.db")
+    db.ensure_user(1, "A", 1)
+    t = date(2026, 12, 18)                      # Jumat
+    for i in range(40):
+        db.add_tx(1, "expense", 10000, date_=t - timedelta(days=i))
+    w = period_compare(db, 1, date(2026, 12, 14), date(2026, 12, 20), t)
+    assert w["mode"] == "minggu" and w["upto"] == "Sampai Jumat" and w["cut_label"] == ("18 Des", "11 Des")
+    assert w["to_date"]["cur"]["expense"] == 50000 and w["to_date"]["prev"]["expense"] == 50000
+    assert w["cur"]["expense"][5:] == [None, None] and w["prev_full"]["expense"] == 70000
+    m = period_compare(db, 1, date(2026, 12, 1), date(2026, 12, 31), t)
+    assert m["kind"] == "line" and m["prev_label"] == "November" and len(m["labels"]) == 31
+    assert m["to_date"]["prev"]["expense"] == 10000 * 10   # 9–18 Nov
+    y = period_compare(db, 1, date(2026, 1, 1), date(2026, 12, 31), t)
+    assert y["mode"] == "tahun" and y["labels"][0] == "Jan" and y["cur"]["expense"][11] == 180000
+    jan = period_compare(db, 1, date(2027, 1, 1), date(2027, 1, 31), t)    # masa depan: kosong
+    assert jan["prev_label"] == "Desember 2026" and jan["to_date"]["cur"]["expense"] == 0
+    c = period_compare(db, 1, date(2026, 12, 1), date(2026, 12, 18), t, "custom")
+    assert c["prev_range"] == "13–30 Nov 2026" and len(c["labels"]) == 18

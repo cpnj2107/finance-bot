@@ -35,7 +35,7 @@ function navLabel() {
 }
 function qs(extra = {}) {
   const [s, e] = range();
-  return new URLSearchParams({ period: "custom", start: isoD(s), end: isoD(e), ...extra }).toString();
+  return new URLSearchParams({ period: "custom", start: isoD(s), end: isoD(e), mode: state.mode, ...extra }).toString();
 }
 function updateNav() {
   const [, e] = range(), today = day0(new Date());
@@ -332,16 +332,69 @@ function renderSeries(s) {
       backgroundColor: css("--out"), borderRadius: 4, borderSkipped: "start", maxBarThickness: 28 }] } });
 }
 
+// ------------------------------------------------------------------ dibanding periode lalu (ikut tombol periode di atas)
+const Cmp = { flow: "expense" };
+$$("#cmpFlow button").forEach(b => b.addEventListener("click", () => {
+  Cmp.flow = b.dataset.f;
+  $$("#cmpFlow button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+  if (state.summary) renderTrend(state.summary);
+}));
+const lower1 = t => t === "Minggu ini" || t === "Minggu lalu" ? t.toLowerCase() : t;
+const cumul = a => { let s = 0; return a.map(v => v == null ? null : (s += v)); };
 function renderTrend(s) {
-  const tr = s.trend;
-  $("#trendNote").textContent = tr.some(m => m.partial) ? "Bulan yang bertanda * masih berjalan" : "";
-  $("#trendTable").innerHTML = `<table><thead><tr><th>Bulan</th><th class="r">Pemasukan</th><th class="r">Pengeluaran</th><th class="r">Selisih</th></tr></thead><tbody>` +
-    tr.map(m => `<tr><td>${esc(m.label)}</td><td class="r num">${fmtRp(m.income)}</td><td class="r num">${fmtRp(m.expense)}</td><td class="r num ${m.income - m.expense < 0 ? "neg" : ""}">${fmtRp(m.income - m.expense)}</td></tr>`).join("") + "</tbody></table>";
-  const o = baseOpts();
-  o.plugins.tooltip.callbacks.footer = it => { const m = tr[it[0].dataIndex]; return `Selisih: ${fmtRp(m.income - m.expense)}`; };
-  draw("trendChart", { type: "bar", options: o, data: { labels: tr.map(m => m.label), datasets: [
-    { label: "Uang masuk", data: tr.map(m => m.income), backgroundColor: css("--series-1"), borderRadius: 4, borderSkipped: "start", maxBarThickness: 26 },
-    { label: "Uang keluar", data: tr.map(m => m.expense), backgroundColor: css("--series-2"), borderRadius: 4, borderSkipped: "start", maxBarThickness: 26 } ] } });
+  const c = s.period_compare;
+  if (!c) return;
+  const f = Cmp.flow, out = f === "expense", col = css(out ? "--series-2" : "--series-1");
+  const cv = c.to_date.cur[f], pv = c.to_date.prev[f], diff = cv - pv;
+  const curS = lower1(c.cur_label), prevS = lower1(c.prev_label), what = out ? "pengeluaran" : "pemasukan";
+  const ranged = c.cur_label === c.cur_range;
+  $("#cmpTitle").textContent = `${c.cur_label} dibanding ${prevS}`;
+  $("#cmpSub").textContent = ranged ? "Dibanding rentang dengan jumlah hari yang sama, tepat sebelumnya"
+    : `${c.cur_label} (${c.cur_range}) · ${c.prev_label} (${c.prev_range})`;
+  // ringkasan: sampai titik yang sama bila periode masih berjalan
+  const pct = pv ? Math.round(diff / pv * 100) : null;
+  const flat = (!cv && !pv) || (pct !== null && Math.abs(pct) < 1);
+  const good = out ? diff <= 0 : diff >= 0;
+  const chip = pct === null ? (cv ? "Baru" : "0%") : `${diff > 0 ? "+" : diff < 0 ? "−" : ""}${Math.abs(pct)}%`;
+  const same = c.upto ? { minggu: " di hari yang sama", bulan: " di tanggal yang sama" }[c.mode] || " di titik yang sama" : "";
+  let say = diff === 0 ? `${what} ${curS} sama dengan ${prevS}${same}.`
+    : `${what} ${curS} ${fmtRp(Math.abs(diff))} ${diff > 0 ? "lebih banyak" : "lebih sedikit"} dari ${prevS}${same}.`;
+  say = c.upto ? `${c.upto}, ${say}` : say[0].toUpperCase() + say.slice(1);
+  $("#cmpSum").innerHTML = `
+    <div><span class="k">${esc(c.cur_label)}${c.upto ? ", s.d. " + esc(c.cut_label[0]) : ""}</span><span class="v num">${fmtRp(cv)}</span></div>
+    <div><span class="k">${esc(c.prev_label)}${c.upto ? ", s.d. " + esc(c.cut_label[1]) : ""}</span><span class="v prev num">${fmtRp(pv)}</span></div>
+    <p class="cmp-say"><span class="chip ${flat ? "" : good ? "good" : "bad"}">${chip}</span><span>${esc(say)}${c.upto
+      ? ` <span class="muted">${esc(c.prev_label)} penuh: ${fmtRp(c.prev_full[f])}.</span>` : ""}</span></p>`;
+  const line = c.kind === "line";
+  $("#cmpLegend").innerHTML = `<span><i style="background:${col}"></i>${esc(c.cur_label)}${line ? ", dijumlah per hari" : ""}</span>` +
+    `<span><i class="${line ? "dash" : "prev"}"></i>${esc(c.prev_label)}${line ? ", dijumlah per hari" : ""}</span>`;
+  $("#cmpNote").textContent = c.upto ? "Periode yang masih berjalan dibandingkan sampai titik yang sama di periode lalu, supaya tidak terlihat lebih hemat hanya karena belum selesai." : "";
+  // tabel
+  const cur = c.cur[f], prev = c.prev[f], n = c.labels.length;
+  $("#trendTable").innerHTML = `<table><thead><tr><th>${esc(c.unit)}</th><th class="r">${esc(c.cur_label)}</th><th class="r">${esc(c.prev_label)}</th><th class="r">Selisih</th></tr></thead><tbody>` +
+    c.labels.map((l, i) => { const a = cur[i], b = prev[i];
+      return `<tr><td>${esc(l)}</td><td class="r num">${a == null ? "—" : fmtRp(a)}</td><td class="r num">${b == null ? "—" : fmtRp(b)}</td>` +
+        `<td class="r num">${a == null || b == null ? "—" : (a - b > 0 ? "+" : "") + fmtRp(a - b)}</td></tr>`; }).join("") + "</tbody></table>";
+  // grafik
+  const o = baseOpts(), ti = c.today_index;
+  o.scales.x.ticks.font = ctx => (ctx.index === ti ? { weight: "700" } : {});
+  if (line) o.scales.x.ticks.maxTicksLimit = 8;
+  const pad = a => a.concat(Array(Math.max(0, n - a.length)).fill(null));
+  const todayLine = { id: "todayLine", afterDatasetsDraw(ch) {
+    if (!line || ti == null) return;
+    const x = ch.scales.x.getPixelForValue(ti), { top, bottom } = ch.chartArea, g = ch.ctx;
+    g.save(); g.strokeStyle = css("--ink-2"); g.setLineDash([3, 3]); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, top); g.lineTo(x, bottom); g.stroke(); g.restore(); } };
+  const prevDs = line
+    ? { label: c.prev_label, data: pad(cumul(prev)), borderColor: css("--muted-bar"), borderDash: [6, 5], borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 }
+    : { label: c.prev_label, data: pad(prev), backgroundColor: css("--compare"), borderColor: css("--muted-bar"), borderWidth: 1,
+        borderRadius: 4, borderSkipped: "start", maxBarThickness: 22 };
+  const curDs = line
+    ? { label: c.cur_label, data: pad(cumul(cur)), borderColor: col, backgroundColor: col, borderWidth: 2.5, spanGaps: false,
+        pointRadius: ctx => (ctx.dataIndex === ti ? 4 : 0), pointHoverRadius: 4 }
+    : { label: c.cur_label, data: pad(cur), backgroundColor: col, borderRadius: 4, borderSkipped: "start", maxBarThickness: 22 };
+  draw("trendChart", { type: line ? "line" : "bar", options: o, plugins: [todayLine],
+    data: { labels: c.labels, datasets: [prevDs, curDs] } });
 }
 
 function renderSide(s) {
